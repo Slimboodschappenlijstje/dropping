@@ -9,6 +9,9 @@
   let state = null, tab = 'punten', selected = null, mode = null, draft = [], map, socket;
   const layers = {};
 
+  // Iets veranderd maar nog niet opgeslagen? Dan tekent een update van de server het tabblad niet opnieuw.
+  // Een klik op een knop in het tabblad (opslaan, annuleren, verwijderen) of een ander tabblad maakt het weer vrij.
+  let dirty = false;
   const isTyping = () => { const a = document.activeElement; return a && $('tab').contains(a) && /INPUT|TEXTAREA|SELECT/.test(a.tagName); };
 
   // ---- inloggen ----
@@ -25,7 +28,7 @@
     $('admin').style.display = 'grid';
     initMap();
     socket = io({ auth: { token: App.store.get('adminToken'), dropping: state.dropping.id } });
-    socket.on('admin', s => { state = s; draw(); if (!(tab === 'punten' && selected) && !isTyping()) renderTab(); });
+    socket.on('admin', s => { state = s; draw(); if (!(tab === 'punten' && selected) && !isTyping() && !dirty) renderTab(); });
     socket.on('newPhoto', ph => { App.buzz([80, 40, 80]); showPhotoModal(ph); });
     socket.on('pos', ({ teamId, lat, lng, ts }) => {
       const pr = state.progress[teamId] || (state.progress[teamId] = { results: {} });
@@ -245,6 +248,7 @@
   };
 
   function renderTab() {
+    dirty = false;
     document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
     ({ droppings: renderDroppings, punten: renderPoints, teams: renderTeams, zones: renderZones, route: renderPaths, schatten: renderTreasures, fotos: renderPhotos, live: renderLive, instellingen: renderSettings })[tab]();
     const pending = state.photos.filter(p => p.status === 'wacht').length;
@@ -790,6 +794,9 @@
     };
     $('s_reset').onclick = resetAll;
   }
+
+  $('tab').addEventListener('input', e => { if (!e.target.dataset.active) dirty = true; });
+  $('tab').addEventListener('click', e => { if (e.target.closest('button')) dirty = false; }, true);
 
   start();
 })();

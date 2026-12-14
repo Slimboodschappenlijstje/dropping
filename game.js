@@ -468,11 +468,12 @@ function teamView(state, team) {
   // Wat er maximaal te halen was op de punten die al gedaan zijn, en op de hele tocht
   const multi = state.teams.length > 1;
   const maxFor = x => isCodewordPoint(state, x)
-    ? ARRIVE_POINTS[0] + codeword(state).length * CODE_LETTER + CODE_WHOLE
+    ? ARRIVE_POINTS[0] + codeword(state).length * CODE_LETTER + CODE_WHOLE + (multi ? FASTEST_BONUS : 0)
     : ARRIVE_POINTS[0] + (Number(x.points) || 100) + (multi && x.type !== 'checkin' ? FASTEST_BONUS : 0);
   const possible = r.filter(x => pr.results[x.id]?.done).reduce((s, x) => s + maxFor(x), 0)
     + state.treasures.filter(t => (t.claims || {})[team.id]).reduce((s, t) => s + (Number(t.points) || 0), 0)
-    + (pr.finishedAt ? FINISH_POINTS[0] : 0);
+    + (pr.finishedAt ? FINISH_POINTS[0] : 0)
+    + (p && res.arrivedAt ? ARRIVE_POINTS[0] : 0); // al ingecheckt bij het huidige punt
   const maxTotal = r.reduce((s, x) => s + maxFor(x), 0) + FINISH_POINTS[0];
   let point = null;
   if (p) {

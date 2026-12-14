@@ -281,7 +281,28 @@
     return v.letters.length ? `<div><label>Verzamelde letters</label><div class="letters">${v.letters.map((l, i) => `<div class="letter" style="animation-delay:${i * .1}s">${App.esc(l)}</div>`).join('')}</div></div>` : '';
   }
 
+  // Het blad wordt bij elke update opnieuw getekend. Wat de speler aan het typen was
+  // (tekst, cursor en focus) blijft staan zolang het om hetzelfde punt gaat.
   function renderSheet(v) {
+    const s = $('sheet');
+    const key = v.point ? `${v.point.id}|${v.arrived}` : 'klaar';
+    const same = s.dataset.key === key;
+    const fieldKey = el => el.id || (el.dataset.i !== undefined ? 'i' + el.dataset.i : null);
+    const kept = {};
+    if (same) s.querySelectorAll('input:not([type=file]), textarea').forEach(el => { if (fieldKey(el)) kept[fieldKey(el)] = el.value; });
+    const act = document.activeElement;
+    const focusKey = same && act && s.contains(act) ? fieldKey(act) : null;
+    const caret = focusKey && typeof act.selectionStart === 'number' ? [act.selectionStart, act.selectionEnd] : null;
+    drawSheet(v);
+    s.dataset.key = key;
+    s.querySelectorAll('input:not([type=file]), textarea').forEach(el => { const k = fieldKey(el); if (k && kept[k] !== undefined) el.value = kept[k]; });
+    if (focusKey) {
+      const el = [...s.querySelectorAll('input, textarea')].find(x => fieldKey(x) === focusKey);
+      if (el) { el.focus({ preventScroll: true }); if (caret) try { el.setSelectionRange(...caret); } catch {} }
+    }
+  }
+
+  function drawSheet(v) {
     const s = $('sheet');
     const p = v.point;
     if (!p) {

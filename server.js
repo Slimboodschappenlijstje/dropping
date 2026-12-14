@@ -338,7 +338,10 @@ app.post('/api/admin/point', adminAuth, (req, res) => {
     letter: clean(b.letter, 3), kompas: !!b.kompas,
   };
   const i = req.d.points.findIndex(p => p.id === point.id);
-  if (i >= 0) req.d.points[i] = point; else req.d.points.push(point);
+  if (i >= 0) req.d.points[i] = point;
+  // Een nieuw punt komt voor de finish, zodat de finish de laatste blijft
+  else if (req.d.settings.lastIsFinish && req.d.points.length) req.d.points.splice(req.d.points.length - 1, 0, point);
+  else req.d.points.push(point);
   changed(req.d);
   res.json(point);
 });

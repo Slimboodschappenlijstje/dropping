@@ -237,22 +237,42 @@
   // ---- grote pop-ups: uitleg van het spel en het scorebord bij de finish ----
   let bigTimer;
   function showBig(html, ms) {
+    rulesOpen = false;
     const el = $('bigPop');
     el.innerHTML = html;
     el.classList.remove('show'); void el.offsetWidth; el.classList.add('show');
     clearTimeout(bigTimer);
     bigTimer = setTimeout(() => el.classList.remove('show'), ms);
   }
-  const hideBig = () => { clearTimeout(bigTimer); $('bigPop').classList.remove('show'); };
-  function showRules(ms = 40000) { showBig(App.rulesHtml(data && data.settings), ms); }
-  $('rulesBtn').onclick = () => ($('bigPop').classList.contains('show') ? hideBig() : showRules(60000));
-  // Voor de start staat de uitleg in beeld; daarna af en toe nog eens als er niets gebeurt
-  let lastRules = 0;
+  const hideBig = () => { clearTimeout(bigTimer); rulesOpen = false; $('bigPop').classList.remove('show'); };
+  // Uitleg: wie hem wegklikt, ziet hem niet meer vanzelf terug (ook niet na herladen),
+  // tot hij met de knop Uitleg weer geopend wordt.
+  const RULES_OFF = 'tvUitlegWeg';
+  let rulesOpen = false;
+  function showRules(ms) {
+    showBig(App.rulesHtml(data && data.settings) + '<button class="btn block" id="rulesClose" style="margin-top:14px">✕ Uitleg sluiten</button>', ms);
+    rulesOpen = true;
+    $('rulesClose').onclick = closeRules;
+  }
+  function closeRules() {
+    rulesOpen = false;
+    App.store.set(RULES_OFF, '1');
+    hideBig();
+  }
+  $('rulesBtn').onclick = () => {
+    if (rulesOpen && $('bigPop').classList.contains('show')) return closeRules();
+    App.store.set(RULES_OFF, null);
+    showRules(10 * 60000);
+  };
+  // Niet weggeklikt? Voor de start in beeld, daarna om de 10 minuten 40 seconden als er niets gebeurt.
+  let lastRules = Date.now();
+  let shownAtStart = false;
   setInterval(() => {
-    if (!data || replay || $('bigPop').classList.contains('show')) return;
+    if (!data || replay || App.store.get(RULES_OFF) || $('bigPop').classList.contains('show')) return;
     const started = data.scoreboard.some(r => r.done > 0) || data.teams.some(isLive);
-    if (!started || (!popOpen && Date.now() - lastRules > 10 * 60000)) { lastRules = Date.now(); showRules(started ? 40000 : 30000); }
-  }, 5000);
+    if (!started) { if (!shownAtStart) { shownAtStart = true; showRules(60 * 60000); } return; }
+    if (!popOpen && Date.now() - lastRules > 10 * 60000) { lastRules = Date.now(); showRules(40000); }
+  }, 3000);
 
   function showFinish(ev) {
     const medals = ['🥇', '🥈', '🥉'];
