@@ -24,11 +24,13 @@
       return;
     }
     App.store.set('adminDropping', state.dropping.id);
+    App.store.set('adminOrg', state.org.id);
+    if (state.role === 'hoofd') { $('hoofdTab').hidden = false; $('tabs').classList.add('six'); }
     $('login').style.display = 'none';
     $('admin').style.display = 'grid';
     initMap();
-    socket = io({ auth: { token: App.store.get('adminToken'), dropping: state.dropping.id } });
-    socket.on('admin', s => { state = s; draw(); if (!(selected && tab === 'stappen' && step === 2) && !isTyping() && !dirty) renderTab(); });
+    socket = io({ auth: { token: App.store.get('adminToken'), dropping: state.dropping.id, org: state.org.id } });
+    socket.on('admin', s => { state = { ...s, role: state.role }; draw(); if (!(selected && tab === 'stappen' && step === 2) && !isTyping() && !dirty) renderTab(); });
     socket.on('newPhoto', ph => { App.buzz([80, 40, 80]); showPhotoModal(ph); });
     socket.on('pos', ({ teamId, lat, lng, ts }) => {
       const pr = state.progress[teamId] || (state.progress[teamId] = { results: {} });
@@ -43,6 +45,7 @@
     try {
       const { token } = await App.api('/api/admin/login', { pin: $('adminPin').value });
       App.store.set('adminToken', token);
+      App.store.set('adminOrg', null); App.store.set('adminDropping', null);
       start();
     } catch (e) { App.toast(e.message, 'bad'); }
   };
@@ -259,7 +262,8 @@
     dirty = false;
     if (tab in ALIAS) { step = ALIAS[tab]; tab = 'stappen'; }
     document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
-    ({ stappen: renderSteps, droppings: renderDroppings, punten: renderPoints, teams: renderTeams, zones: renderZones, route: renderPaths, schatten: renderTreasures, fotos: renderPhotos, live: renderLive, instellingen: renderSettings })[tab]();
+    if (tab !== 'hoofd') clearInterval(hoofdTimer);
+    ({ hoofd: renderHoofd, stappen: renderSteps, droppings: renderDroppings, punten: renderPoints, teams: renderTeams, zones: renderZones, route: renderPaths, schatten: renderTreasures, fotos: renderPhotos, live: renderLive, instellingen: renderSettings })[tab]();
     const pending = state.photos.filter(p => p.status === 'wacht').length;
     document.querySelector('[data-tab=fotos]').innerHTML = `<i>📸</i>Foto's${pending ? `<b class="badge">${pending}</b>` : ''}`;
     const live = (state.teams || []).filter(t => { const pos = state.progress && state.progress[t.id] && state.progress[t.id].pos; return pos && Date.now() - pos.ts < 240000; }).length;
@@ -1157,6 +1161,12 @@
   }
 
   // ---- droppings: meerdere routes naast elkaar ----
+  function switchOrg(id) {
+    App.store.set('adminOrg', id);
+    App.store.set('adminDropping', null);
+    location.reload();
+  }
+
   function switchDropping(id) {
     App.store.set('adminDropping', id);
     location.reload();
@@ -1170,9 +1180,93 @@
       if (sel.value === '__new') { sel.value = state.dropping.id; tab = 'droppings'; renderTab(); return; }
       switchDropping(sel.value);
     };
+    const bar = $('orgBar');
+    if (state.role === 'hoofd') {
+      bar.innerHTML = `<span>👑 Hoofdaccount · onderdeel</span><select id="orgSel">${state.orgs.map(o => `<option value="${esc(o.id)}" ${o.id === state.org.id ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select>`;
+      $('orgSel').onchange = e => switchOrg(e.target.value);
+    } else bar.innerHTML = `<span>🏕️ ${esc(state.org.name)}</span>`;
     $('scoreLink').href = '/scorebord?d=' + state.dropping.id;
     $('tvLink').href = '/tv?d=' + state.dropping.id;
     document.title = state.settings.title + ' · Beheer';
+  }
+
+  // ---- hoofdaccount: alle onderdelen, wie wat doet ----
+  let hoofdTimer = null, hoofdData = null, actFilter = '';
+  const ago = t => {
+    if (!t) return 'nooit';
+    const m = Math.round((Date.now() - t) / 60000);
+    if (m < 1) return 'net';
+    if (m < 60) return m + ' min geleden';
+    if (m < 48 * 60) return Math.round(m / 60) + ' uur geleden';
+    return Math.round(m / 1440) + ' dagen geleden';
+  };
+  async function renderHoofd() {
+    const el = $('tab');
+    if (!hoofdData) el.innerHTML = '<p class="muted">Overzicht laden…</p>';
+    try { hoofdData = await api('/api/hoofd/overview'); } catch (e) { el.innerHTML = `<p class="hint">${esc(e.message)}</p>`; return; }
+    if (tab !== 'hoofd' || dirty) return;
+    clearInterval(hoofdTimer);
+    hoofdTimer = setInterval(() => { if (tab === 'hoofd' && !dirty && !isTyping()) renderHoofd(); }, 20000);
+    const h = hoofdData, T = h.totals;
+    el.innerHTML = `<div class="stack">
+      <div class="tiles">
+        <div><b>${T.orgs}</b><span>onderdelen</span></div>
+        <div><b>${T.droppings}</b><span>droppings (${T.active} actief)</span></div>
+        <div><b>${T.teams}</b><span>teams</span></div>
+        <div class="${T.online ? 'live' : ''}"><b>${T.online}</b><span>nu onderweg</span></div>
+      </div>
+      ${h.orgs.map(o => `<div class="section ${o.id === state.org.id ? 'current' : ''}" data-org="${esc(o.id)}">
+        <div class="row"><b class="grow">${esc(o.name)}</b>${o.online ? `<span class="pill" style="background:var(--good);color:#062">${o.online} onderweg</span>` : ''}
+          <button class="btn small" data-open>Beheer openen</button></div>
+        <div class="muted" style="font-size:.82em;margin-top:6px">${o.droppings.length} droppings (${o.droppings.filter(d => d.active).length} actief) · ${o.teams} teams · ${o.finished} binnen · ${o.photos} foto's</div>
+        <div class="muted" style="font-size:.82em">Laatst ingelogd: ${ago(o.lastLogin)} · laatste activiteit: ${ago(o.lastActivity)}</div>
+        ${o.hasPassword ? '' : '<div style="font-size:.82em;color:var(--warn);margin-top:4px">⚠️ Nog geen eigen wachtwoord: alleen het hoofdaccount kan erin.</div>'}
+        <div class="row mini-actions">
+          <button data-pw>🔑 ${o.hasPassword ? 'Nieuw wachtwoord' : 'Wachtwoord instellen'}</button>
+          <button data-rename>✏️ Naam</button>
+          <button data-log>📜 Logboek</button>
+          <button class="bad" data-del>🗑️</button>
+        </div></div>`).join('')}
+      <div class="section stack">
+        <h3>＋ Nieuw onderdeel</h3>
+        <input id="o_name" placeholder="Naam, bijv. De Bevers of Scouting Lunteren">
+        <input id="o_pw" placeholder="Wachtwoord voor hun beheer (min. 6 tekens)" autocomplete="off">
+        <button class="btn" id="o_new">Onderdeel maken</button>
+        <p class="muted" style="font-size:.8em;margin:0">Een onderdeel logt in op deze beheerpagina met zijn eigen wachtwoord en ziet dan alleen zijn eigen droppings. Het hoofdaccount ziet alles.</p>
+      </div>
+      <div class="section">
+        <div class="row" style="margin-bottom:8px"><h3 class="grow">📜 Wat er gebeurt</h3>
+          <select id="actOrg" style="width:auto;padding:6px 8px;font-size:.85em"><option value="">Alles</option><option value="-" ${actFilter === '-' ? 'selected' : ''}>Hoofdaccount</option>${h.orgs.map(o => `<option value="${esc(o.id)}" ${actFilter === o.id ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select></div>
+        <div class="act-log">${h.activity.filter(a => !actFilter || (actFilter === '-' ? !a.org : a.org === actFilter)).slice(0, 80).map(a => `<div><time>${new Date(a.t).toLocaleString('nl-NL', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</time><b>${esc(a.orgName)}</b><span>${esc(a.what)}</span></div>`).join('') || '<p class="muted" style="margin:0">Nog niets gebeurd.</p>'}</div>
+      </div>
+    </div>`;
+    $('actOrg').onchange = e => { actFilter = e.target.value; renderHoofd(); };
+    $('o_new').onclick = async () => {
+      try {
+        await api('/api/hoofd/org', { name: $('o_name').value, password: $('o_pw').value });
+        App.toast('✅ Onderdeel gemaakt', 'good'); dirty = false; renderHoofd();
+      } catch (e) { App.toast(e.message, 'bad'); }
+    };
+    el.querySelectorAll('[data-org]').forEach(card => {
+      const id = card.dataset.org, o = h.orgs.find(x => x.id === id);
+      card.querySelector('[data-open]').onclick = () => switchOrg(id);
+      card.querySelector('[data-log]').onclick = () => { actFilter = id; renderHoofd(); };
+      card.querySelector('[data-rename]').onclick = async () => {
+        const name = prompt('Nieuwe naam', o.name);
+        if (!name) return;
+        try { await api('/api/hoofd/org/' + id, { name }); renderHoofd(); } catch (e) { App.toast(e.message, 'bad'); }
+      };
+      card.querySelector('[data-pw]').onclick = async () => {
+        const pw = prompt(`Nieuw beheerwachtwoord voor ${o.name} (min. 6 tekens). Wie nu ingelogd is bij dit onderdeel, moet opnieuw inloggen.`);
+        if (pw === null) return;
+        try { await api('/api/hoofd/org/' + id, { password: pw }); App.toast('🔑 Wachtwoord ingesteld', 'good'); renderHoofd(); } catch (e) { App.toast(e.message, 'bad'); }
+      };
+      card.querySelector('[data-del]').onclick = async () => {
+        if (!confirm(`Onderdeel "${o.name}" verwijderen, met al zijn ${o.droppings.length} droppings, teams en scores? Dit kan niet terug.`)) return;
+        if (prompt(`Typ de naam van het onderdeel om te bevestigen: ${o.name}`) !== o.name) return App.toast('Niet verwijderd', 'bad');
+        try { await api('/api/hoofd/org/' + id, null, 'DELETE'); App.toast('Onderdeel verwijderd', 'good'); if (id === state.org.id) switchOrg(''); else renderHoofd(); } catch (e) { App.toast(e.message, 'bad'); }
+      };
+    });
   }
 
   function renderDroppings() {
@@ -1283,8 +1377,8 @@
       <button class="btn" id="s_save">Opslaan</button>
       <div class="section stack" id="pwBox">
         <h3>🔑 Wachtwoorden</h3>
-        <p class="muted" style="font-size:.82em;margin:0">Het beheerwachtwoord geldt voor het beheer en het tv-scherm. Teams loggen in met hun eigen wachtwoord; hoofdletters en spaties tellen daarbij niet mee.</p>
-        <div class="sub-h">Beheer en tv</div>
+        <p class="muted" style="font-size:.82em;margin:0">${state.role === 'hoofd' ? 'Je bent ingelogd met het <b>hoofdaccount</b>: hieronder wijzig je het hoofdwachtwoord. Wachtwoorden van onderdelen stel je in bij 👑 Hoofd.' : `Hieronder wijzig je het beheerwachtwoord van <b>${esc(state.org.name)}</b>.`} Het geldt voor het beheer en het tv-scherm. Teams loggen in met hun eigen wachtwoord; hoofdletters en spaties tellen daarbij niet mee.</p>
+        <div class="sub-h">${state.role === 'hoofd' ? 'Hoofdaccount' : 'Beheer en tv van ' + esc(state.org.name)}</div>
         <input id="pw_cur" type="password" autocomplete="current-password" placeholder="Huidig wachtwoord">
         <div class="grid2">
           <input id="pw_new" type="password" autocomplete="new-password" placeholder="Nieuw (min. 6 tekens)">

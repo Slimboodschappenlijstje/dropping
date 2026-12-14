@@ -76,7 +76,7 @@
     // Bij één actieve dropping hoef je niets te kiezen
     if (list.length > 1) {
       document.getElementById('dropWrap').style.display = '';
-      for (const d of list) dropsEl.appendChild(button(null, `🗺️ <b>${App.esc(d.name)}</b>${d.started ? ' <span class="muted">· bezig</span>' : ''}`, () => pickDropping(d)));
+      for (const d of list) dropsEl.appendChild(button(null, `🗺️ <b>${App.esc(d.name)}</b>${d.org && new Set(list.map(x => x.org)).size > 1 ? ` <span class="muted">· ${App.esc(d.org)}</span>` : ''}${d.started ? ' <span class="muted">· bezig</span>' : ''}`, () => pickDropping(d)));
       const remembered = list.findIndex(d => d.id === App.store.get('dropping'));
       if (remembered >= 0) dropsEl.children[remembered].click();
       else teamsEl.innerHTML = '<span class="muted">Kies eerst een dropping.</span>';

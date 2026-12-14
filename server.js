@@ -40,6 +40,19 @@ app.use('/vendor/three', express.static(path.join(__dirname, 'node_modules/three
 // ---- hulpfuncties ----
 
 const findDropping = id => (id && db.droppings.find(d => d.id === id)) || null;
+// Onderdelen (bijv. De Wilde Vaart): elk met een eigen beheerwachtwoord en eigen droppings.
+const findOrg = id => (id && db.orgs.find(o => o.id === id)) || null;
+const orgDroppings = orgId => db.droppings.filter(d => d.org === orgId);
+const orgName = id => (findOrg(id) || {}).name || '';
+
+// Logboek voor het hoofdaccount: wie deed wat (laatste 400 regels)
+function logAct(orgId, what) {
+  db.activity = db.activity || [];
+  db.activity.push({ t: Date.now(), org: orgId || null, what: String(what).slice(0, 160) });
+  if (db.activity.length > 400) db.activity.splice(0, db.activity.length - 400);
+  const o = findOrg(orgId);
+  if (o) o.lastActivity = Date.now();
+}
 const firstActive = () => db.droppings.find(d => d.active) || db.droppings[0];
 
 function changed(d) {
@@ -65,7 +78,9 @@ function adminView(d) {
   return {
     ...game.adminView(d),
     dropping: { id: d.id, active: !!d.active },
-    droppings: db.droppings.map(x => ({ id: x.id, name: x.settings.title, active: !!x.active, teams: x.teams.length, points: x.points.length })),
+    droppings: orgDroppings(d.org).map(x => ({ id: x.id, name: x.settings.title, active: !!x.active, teams: x.teams.length, points: x.points.length })),
+    org: { id: d.org, name: orgName(d.org) },
+    orgs: db.orgs.map(o => ({ id: o.id, name: o.name })),
   };
 }
 
@@ -78,7 +93,7 @@ function publicScore(d) {
 
 function publicDroppings() {
   return db.droppings.filter(d => d.active).map(d => ({
-    id: d.id, name: d.settings.title, started: !!d.settings.started,
+    id: d.id, name: d.settings.title, started: !!d.settings.started, org: orgName(d.org),
     teams: d.teams.map(t => ({ id: t.id, name: t.name, color: t.color })),
   }));
 }
@@ -106,10 +121,37 @@ function teamAuth(req, res, next) {
 }
 
 // Beheerders kiezen zelf welke dropping ze bewerken (header x-dropping).
+// Hoofdaccount: role 'hoofd' (of een oude sessie zonder role) mag bij alle onderdelen.
+// Onderdeel-beheerder: role 'org', alleen bij de droppings van het eigen onderdeel.
+const isHoofd = s => s && s.type === 'admin' && s.role !== 'org';
+function sessionOrg(s, wantOrg, wantDropping) {
+  if (!isHoofd(s)) return findOrg(s.org);
+  const d = findDropping(wantDropping);
+  return findOrg(wantOrg) || (d && findOrg(d.org)) || db.orgs[0];
+}
+function droppingFor(org, wantDropping) {
+  const d = findDropping(wantDropping);
+  if (d && d.org === org.id) return d;
+  const list = orgDroppings(org.id);
+  if (list.length) return list[0];
+  const n = emptyDropping('Eerste dropping', null);
+  n.org = org.id;
+  db.droppings.push(n);
+  store.save(db);
+  return n;
+}
 function adminAuth(req, res, next) {
   const s = session(req);
   if (!s || s.type !== 'admin') return res.status(401).json({ error: 'Alleen voor beheerders.' });
-  req.d = findDropping(req.headers['x-dropping']) || db.droppings[0];
+  req.org = sessionOrg(s, req.headers['x-org'], req.headers['x-dropping']);
+  if (!req.org) return res.status(401).json({ error: 'Dit onderdeel bestaat niet meer. Log opnieuw in.' });
+  req.hoofd = isHoofd(s);
+  req.d = droppingFor(req.org, req.headers['x-dropping']);
+  next();
+}
+function hoofdAuth(req, res, next) {
+  const s = session(req);
+  if (!isHoofd(s)) return res.status(403).json({ error: 'Alleen voor het hoofdaccount.' });
   next();
 }
 
@@ -149,11 +191,21 @@ app.get('/api/scoreboard', (req, res) => res.json(publicScore(req.d)));
 app.post('/api/login', (req, res) => {
   const team = req.d.teams.find(t => t.id === req.body.teamId);
   if (!team || !samePin(team.pin, req.body.pin)) return res.status(401).json({ error: 'Pincode klopt niet.' });
+  logAct(req.d.org, `${team.name} logt in bij ${req.d.settings.title}`);
   res.json({ token: newToken({ type: 'team', teamId: team.id, droppingId: req.d.id }), team: { id: team.id, name: team.name }, dropping: { id: req.d.id, name: req.d.settings.title } });
 });
 
 // Beheerwachtwoord: zelf gekozen (versleuteld opgeslagen) of anders ADMIN_PIN van Render.
 const hashPin = (pin, salt) => crypto.scryptSync(String(pin).trim().toLowerCase(), salt, 32).toString('hex');
+const checkHash = (p, acc) => {
+  if (!acc || !acc.hash) return false;
+  const h = Buffer.from(hashPin(p, acc.salt), 'hex'), want = Buffer.from(acc.hash, 'hex');
+  return h.length === want.length && crypto.timingSafeEqual(h, want);
+};
+const orgPinOk = (o, pin) => { const p = String(pin || '').trim(); return !!p && checkHash(p, o); };
+const newHash = pin => { const salt = crypto.randomBytes(16).toString('hex'); return { salt, hash: hashPin(String(pin).trim(), salt) }; };
+// Een wachtwoord mag maar bij één account horen, anders weet de site niet wie er inlogt.
+const pinTaken = (pin, exceptOrg, exceptHoofd) => (!exceptHoofd && adminPinOk(pin)) || db.orgs.some(o => o.id !== exceptOrg && orgPinOk(o, pin));
 function adminPinOk(pin) {
   const p = String(pin || '').trim();
   if (!p) return false;
@@ -170,25 +222,116 @@ app.post('/api/admin/login', (req, res) => {
   const ip = req.ip, now = Date.now();
   const t = loginTries.get(ip) && loginTries.get(ip).until > now ? loginTries.get(ip) : { count: 0, until: now + 5 * 60000 };
   if (t.count >= 8) return res.status(429).json({ error: 'Te vaak geprobeerd. Wacht een paar minuten.' });
-  if (!adminPinOk(req.body.pin)) {
+  const org = !adminPinOk(req.body.pin) && db.orgs.find(o => orgPinOk(o, req.body.pin));
+  if (!org && !adminPinOk(req.body.pin)) {
     t.count++; loginTries.set(ip, t);
     return res.status(401).json({ error: 'Wachtwoord klopt niet.' });
   }
   loginTries.delete(ip);
-  res.json({ token: newToken({ type: 'admin' }) });
+  if (org) {
+    org.lastLogin = Date.now();
+    logAct(org.id, 'Beheer ingelogd' + (req.body.tv ? ' (tv)' : ''));
+    return res.json({ token: newToken({ type: 'admin', role: 'org', org: org.id }), role: 'org' });
+  }
+  db.adminLastLogin = Date.now();
+  logAct(null, 'Hoofdaccount ingelogd' + (req.body.tv ? ' (tv)' : ''));
+  res.json({ token: newToken({ type: 'admin', role: 'hoofd' }), role: 'hoofd' });
 });
 
+// Eigen wachtwoord wijzigen: het hoofdaccount wijzigt het hoofdwachtwoord, een onderdeel dat van het onderdeel.
 app.post('/api/admin/password', adminAuth, (req, res) => {
-  if (!adminPinOk(req.body.current)) return res.status(401).json({ error: 'Het huidige wachtwoord klopt niet.' });
+  const me = session(req), hoofd = isHoofd(me), org = !hoofd && findOrg(me.org);
+  const ok = hoofd ? adminPinOk(req.body.current) : orgPinOk(org, req.body.current);
+  if (!ok) return res.status(401).json({ error: 'Het huidige wachtwoord klopt niet.' });
   const next = String(req.body.next || '').trim();
   if (next.length < 6) return res.status(400).json({ error: 'Kies een wachtwoord van minstens 6 tekens.' });
-  const salt = crypto.randomBytes(16).toString('hex');
-  db.admin = { salt, hash: hashPin(next, salt), at: Date.now() };
-  // Andere ingelogde beheerders (en tv's) moeten opnieuw inloggen
+  if (pinTaken(next, hoofd ? null : org.id, hoofd)) return res.status(400).json({ error: 'Dit wachtwoord is al van een ander account. Kies een ander.' });
+  if (hoofd) db.admin = { ...newHash(next), at: Date.now() };
+  else Object.assign(org, newHash(next));
+  // Andere ingelogde beheerders (en tv's) van hetzelfde account moeten opnieuw inloggen
   const mine = (req.headers.authorization || '').replace(/^Bearer /, '');
-  for (const [k, v] of Object.entries(db.sessions)) if (v.type === 'admin' && k !== mine) delete db.sessions[k];
+  for (const [k, v] of Object.entries(db.sessions)) {
+    if (v.type !== 'admin' || k === mine) continue;
+    if (hoofd ? isHoofd(v) : v.org === org.id) delete db.sessions[k];
+  }
+  logAct(hoofd ? null : org.id, 'Beheerwachtwoord gewijzigd');
   store.save(db);
-  console.log('Beheerwachtwoord gewijzigd');
+  res.json({ ok: true });
+});
+
+// ---- hoofdaccount: onderdelen en overzicht ----
+
+function orgStats(o) {
+  const ds = orgDroppings(o.id), now = Date.now();
+  let online = 0, teams = 0, finished = 0, photos = 0;
+  for (const d of ds) {
+    teams += d.teams.length;
+    photos += (d.photos || []).length;
+    for (const t of d.teams) {
+      const pr = d.progress && d.progress[t.id];
+      if (pr && pr.pos && now - pr.pos.ts < 240000) online++;
+      if (pr && pr.finishedAt) finished++;
+    }
+  }
+  return {
+    id: o.id, name: o.name, hasPassword: !!o.hash, created: o.created, lastLogin: o.lastLogin || null, lastActivity: o.lastActivity || null,
+    droppings: ds.map(d => ({ id: d.id, name: d.settings.title, active: !!d.active, started: !!d.settings.started, teams: d.teams.length, points: d.points.length })),
+    teams, online, finished, photos,
+  };
+}
+
+app.get('/api/hoofd/overview', hoofdAuth, (req, res) => {
+  const orgs = db.orgs.map(orgStats);
+  res.json({
+    orgs,
+    totals: { orgs: orgs.length, droppings: db.droppings.length, active: db.droppings.filter(d => d.active).length, teams: orgs.reduce((a, o) => a + o.teams, 0), online: orgs.reduce((a, o) => a + o.online, 0) },
+    activity: (db.activity || []).slice(-150).reverse().map(a => ({ ...a, orgName: a.org ? orgName(a.org) || '(verwijderd)' : 'Hoofdaccount' })),
+  });
+});
+
+app.post('/api/hoofd/org', hoofdAuth, (req, res) => {
+  const name = clean(req.body.name, 60).trim();
+  if (!name) return res.status(400).json({ error: 'Geef het onderdeel een naam.' });
+  const pin = String(req.body.password || '').trim();
+  if (pin && pin.length < 6) return res.status(400).json({ error: 'Kies een wachtwoord van minstens 6 tekens.' });
+  if (pin && pinTaken(pin)) return res.status(400).json({ error: 'Dit wachtwoord is al van een ander account. Kies een ander.' });
+  const o = { id: game.id('o'), name, created: Date.now(), ...(pin ? newHash(pin) : {}) };
+  db.orgs.push(o);
+  const d = emptyDropping('Eerste dropping', null);
+  d.org = o.id;
+  db.droppings.push(d);
+  logAct(o.id, 'Onderdeel aangemaakt door het hoofdaccount');
+  store.save(db);
+  res.json(orgStats(o));
+});
+
+app.post('/api/hoofd/org/:id', hoofdAuth, (req, res) => {
+  const o = findOrg(req.params.id);
+  if (!o) return res.status(404).json({ error: 'Dit onderdeel bestaat niet meer.' });
+  if (req.body.name !== undefined) o.name = clean(req.body.name, 60).trim() || o.name;
+  if (req.body.password !== undefined) {
+    const pin = String(req.body.password || '').trim();
+    if (pin.length < 6) return res.status(400).json({ error: 'Kies een wachtwoord van minstens 6 tekens.' });
+    if (pinTaken(pin, o.id)) return res.status(400).json({ error: 'Dit wachtwoord is al van een ander account. Kies een ander.' });
+    Object.assign(o, newHash(pin));
+    for (const [k, v] of Object.entries(db.sessions)) if (v.type === 'admin' && v.role === 'org' && v.org === o.id) delete db.sessions[k];
+    logAct(o.id, 'Wachtwoord ingesteld door het hoofdaccount');
+  }
+  store.save(db);
+  io.emit('droppings', publicDroppings());
+  res.json(orgStats(o));
+});
+
+app.delete('/api/hoofd/org/:id', hoofdAuth, (req, res) => {
+  const o = findOrg(req.params.id);
+  if (!o) return res.status(404).json({ error: 'Dit onderdeel bestaat niet meer.' });
+  if (db.orgs.length <= 1) return res.status(400).json({ error: 'Het laatste onderdeel kan niet weg.' });
+  const gone = new Set(orgDroppings(o.id).map(d => d.id));
+  db.droppings = db.droppings.filter(d => !gone.has(d.id));
+  db.orgs = db.orgs.filter(x => x !== o);
+  for (const [k, v] of Object.entries(db.sessions)) if (gone.has(v.droppingId) || v.org === o.id) delete db.sessions[k];
+  logAct(null, `Onderdeel "${o.name}" verwijderd (${gone.size} droppings)`);
+  broadcastAll();
   res.json({ ok: true });
 });
 
@@ -219,6 +362,7 @@ function teamAction(fn, finishDelay = 0) {
 function finishCheck(d, team, wasDone) {
   if (wasDone || !game.progressOf(d, team.id).finishedAt) return;
   const rows = game.scoreboard(d).map(({ pos, ...r }) => r);
+  logAct(d.org, `${team.name} is binnen bij ${d.settings.title}`);
   tvLive(d, team, { kind: 'finish', rows, rank: (rows.find(r => r.id === team.id) || {}).rank });
 }
 
@@ -365,7 +509,7 @@ app.get('/api/admin/zoek', adminAuth, async (req, res) => {
   }
 });
 
-app.get('/api/admin/state', adminAuth, (req, res) => res.json(adminView(req.d)));
+app.get('/api/admin/state', adminAuth, (req, res) => res.json({ ...adminView(req.d), role: req.hoofd ? 'hoofd' : 'org' }));
 
 const POINT_TYPES = ['checkin', 'vraag', 'keuze', 'opdracht', 'foto'];
 const ZONE_ERROR = { error: 'Dit ligt in een verboden gebied (bos). Kies een plek erbuiten.' };
@@ -563,6 +707,7 @@ app.post('/api/admin/settings', adminAuth, (req, res) => {
   if (b.radius !== undefined) s.radius = Math.min(Math.max(num(b.radius, 30), 5), 500);
   if (b.hintCost !== undefined) s.hintCost = Math.max(0, num(b.hintCost, 20));
   if (b.testMode !== undefined) s.testMode = !!b.testMode;
+  if (b.started !== undefined && !!b.started !== !!s.started) logAct(req.d.org, `${s.title}: spel ${b.started ? 'gestart' : 'gestopt'}`);
   if (b.started !== undefined) s.started = !!b.started;
   if (b.lastIsFinish !== undefined) s.lastIsFinish = !!b.lastIsFinish;
   if (b.treasureReveal !== undefined) s.treasureReveal = Math.min(Math.max(num(b.treasureReveal, 100), 20), 1000);
@@ -624,7 +769,9 @@ app.post('/api/admin/import', express.json({ limit: '5mb' }), adminAuth, (req, r
   d.settings.started = false;
   for (const t of d.teams) t.id = game.id('t');
   for (const t of d.treasures) t.claims = {};
+  d.org = req.org.id;
   db.droppings.push(d);
+  logAct(d.org, `Back-up teruggezet: ${d.settings.title}`);
   broadcastAll();
   res.json({ id: d.id, points: d.points.length, teams: d.teams.length });
 });
@@ -641,7 +788,7 @@ function emptyDropping(name, from) {
   d.points = [];
   d.treasures = [];
   d.paths = [];
-  d.zones = from ? JSON.parse(JSON.stringify(from.zones)) : d.zones;
+  d.zones = from ? JSON.parse(JSON.stringify(from.zones)) : [];
   d.teams = [];
   d.teams.push({ id: game.id('t'), name: 'Team 1', pin: defaultPin(d), color: TEAM_COLORS[0], offset: 0 });
   delete d.sessions;
@@ -650,7 +797,8 @@ function emptyDropping(name, from) {
 
 app.post('/api/admin/dropping', adminAuth, (req, res) => {
   const name = clean(req.body.name, 80).trim() || 'Nieuwe dropping';
-  const from = findDropping(req.body.copyFrom);
+  const from0 = findDropping(req.body.copyFrom);
+  const from = from0 && from0.org === req.org.id ? from0 : null;
   let d;
   if (from) {
     // Kopie: route, zones, teams en schatten mee, maar zonder voortgang
@@ -662,16 +810,18 @@ app.post('/api/admin/dropping', adminAuth, (req, res) => {
     for (const t of d.teams) t.id = game.id('t');
     for (const t of d.treasures) t.claims = {};
   } else {
-    d = emptyDropping(name, db.droppings[0]);
+    d = emptyDropping(name, orgDroppings(req.org.id)[0]);
   }
+  d.org = req.org.id;
   db.droppings.push(d);
+  logAct(d.org, `${from ? 'Kopie gemaakt' : 'Nieuwe dropping'}: ${name}`);
   broadcastAll();
   res.json({ id: d.id });
 });
 
 app.post('/api/admin/dropping/:id', adminAuth, (req, res) => {
   const d = findDropping(req.params.id);
-  if (!d) return res.status(404).json({ error: 'Deze dropping bestaat niet meer.' });
+  if (!d || d.org !== req.org.id) return res.status(404).json({ error: 'Deze dropping bestaat niet meer.' });
   if (req.body.name !== undefined) d.settings.title = clean(req.body.name, 80).trim() || d.settings.title;
   if (req.body.active !== undefined) d.active = !!req.body.active;
   broadcastAll();
@@ -679,11 +829,12 @@ app.post('/api/admin/dropping/:id', adminAuth, (req, res) => {
 });
 
 app.delete('/api/admin/dropping/:id', adminAuth, (req, res) => {
-  if (db.droppings.length <= 1) return res.status(400).json({ error: 'De laatste dropping kan niet weg. Maak eerst een nieuwe aan.' });
+  if (orgDroppings(req.org.id).length <= 1) return res.status(400).json({ error: 'De laatste dropping kan niet weg. Maak eerst een nieuwe aan.' });
   const d = findDropping(req.params.id);
-  if (!d) return res.status(404).json({ error: 'Deze dropping bestaat niet meer.' });
+  if (!d || d.org !== req.org.id) return res.status(404).json({ error: 'Deze dropping bestaat niet meer.' });
   db.droppings = db.droppings.filter(x => x !== d);
   for (const [k, s] of Object.entries(db.sessions)) if (s.droppingId === d.id) delete db.sessions[k];
+  logAct(d.org, `Dropping verwijderd: ${d.settings.title}`);
   broadcastAll();
   res.json({ ok: true });
 });
@@ -695,11 +846,15 @@ io.on('connection', socket => {
   const auth = socket.handshake.auth || {};
   const s = auth.token && db.sessions[auth.token];
   let d = findDropping(auth.dropping) || firstActive();
+  if (s && s.type === 'admin') {
+    const org = sessionOrg(s, auth.org, auth.dropping);
+    if (!org) return socket.disconnect(true);
+    d = droppingFor(org, auth.dropping);
+  }
   if (s && s.type === 'admin' && auth.tv) {
     socket.join('tv:' + d.id);
     socket.emit('tv', game.tvView(d));
   } else if (s && s.type === 'admin') {
-    d = findDropping(auth.dropping) || db.droppings[0];
     socket.join('admin:' + d.id);
     socket.emit('admin', adminView(d));
   } else if (s && s.type === 'team' && findDropping(s.droppingId)?.teams.some(t => t.id === s.teamId)) {
@@ -715,7 +870,23 @@ io.on('connection', socket => {
 setInterval(() => db && db.droppings.forEach(broadcast), 30000);
 
 // Oude opslag (één spel) omzetten naar een lijst droppings.
+// Alles van voor de onderdelen hoort bij De Wilde Vaart.
+function migrateOrgs(db) {
+  db.orgs = Array.isArray(db.orgs) ? db.orgs : [];
+  db.activity = Array.isArray(db.activity) ? db.activity : [];
+  if (!db.orgs.length) {
+    db.orgs.push({ id: game.id('o'), name: 'De Wilde Vaart', created: Date.now() });
+    console.log('Onderdeel De Wilde Vaart aangemaakt voor de bestaande droppings');
+  }
+  for (const d of db.droppings) if (!findOrgIn(db, d.org)) d.org = db.orgs[0].id;
+  return db;
+}
+const findOrgIn = (db, id) => db.orgs.find(o => o.id === id);
+
 function migrateDb(raw) {
+  return migrateOrgs(migrateDbOld(raw));
+}
+function migrateDbOld(raw) {
   if (raw && Array.isArray(raw.droppings)) {
     raw.sessions = raw.sessions || {};
     raw.droppings = raw.droppings.map(d => { const m = game.migrate(d); delete m.sessions; return m; });

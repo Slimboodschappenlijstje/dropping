@@ -13,6 +13,7 @@ const App = (() => {
         'Content-Type': 'application/json',
         ...(token ? { Authorization: 'Bearer ' + token } : {}),
         ...(tokenKey === 'adminToken' && store.get('adminDropping') ? { 'x-dropping': store.get('adminDropping') } : {}),
+        ...(tokenKey === 'adminToken' && store.get('adminOrg') ? { 'x-org': store.get('adminOrg') } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
     });
