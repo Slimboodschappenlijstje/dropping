@@ -75,9 +75,18 @@ function broadcastAll() {
   io.emit('droppings', publicDroppings());
 }
 
+// Doelgroep voor de automatische opdrachten. Zonder instelling: waterscouting voor een
+// onderdeel met "vaart" in de naam, anders algemeen; de groepsnaam is de naam van het onderdeel.
+function audienceOf(d) {
+  const name = orgName(d.org) || '';
+  const base = d.settings.audience || { age: 4, theme: /vaart|water|zee/i.test(name) ? 'water' : 'algemeen', dark: true };
+  return tasks.normAudience({ ...base, name: base.name || name });
+}
+
 function adminView(d) {
   return {
     ...game.adminView(d),
+    audience: audienceOf(d),
     dropping: { id: d.id, active: !!d.active },
     droppings: orgDroppings(d.org).map(x => ({ id: x.id, name: x.settings.title, active: !!x.active, teams: x.teams.length, points: x.points.length })),
     org: { id: d.org, name: orgName(d.org) },
@@ -699,9 +708,11 @@ function applyRoute(d, body) {
   let mid = points.filter(p => !game.inZone(d, p.lat, p.lng)).map(p => mk(p));
   if (body.fill) {
     // Opdrachten alvast invullen, passend bij de plek, met af en toe een foto-opdracht
-    const filled = tasks.fillTasks(points.filter(p => !game.inZone(d, p.lat, p.lng)), { photoEvery: Math.max(0, Math.floor(num(body.photoEvery, 3))) });
+    if (body.audience) d.settings.audience = tasks.normAudience(body.audience);
+    const audience = audienceOf(d);
+    const filled = tasks.fillTasks(points.filter(p => !game.inZone(d, p.lat, p.lng)), { photoEvery: Math.max(0, Math.floor(num(body.photoEvery, 3))), audience });
     mid = filled.map(p => mk(p, { type: p.type, question: p.question, answers: p.answers, hint: p.hint, options: p.options, correct: p.correct, points: p.points }));
-    if (!d.settings.codeword) d.settings.codeword = tasks.wordFor(mid.length);
+    if (!d.settings.codeword) d.settings.codeword = tasks.wordFor(mid.length, audience);
     const word = d.settings.codeword;
     // Letters van het codewoord verdelen over de punten
     for (let i = 0; i < word.length && i < mid.length; i++) mid[Math.floor(i * mid.length / word.length)].letter = word[i];
@@ -785,6 +796,13 @@ app.delete('/api/admin/zone/:id', adminAuth, (req, res) => {
   res.json({ ok: true });
 });
 
+app.get('/api/admin/idea', adminAuth, (req, res) => {
+  const type = POINT_TYPES.includes(req.query.type) && req.query.type !== 'checkin' ? req.query.type : 'vraag';
+  const idea = tasks.ideaFor(type, audienceOf(req.d), req.d.points.map(p => p.question));
+  if (!idea) return res.status(404).json({ error: 'Geen idee gevonden voor deze doelgroep.' });
+  res.json(idea);
+});
+
 app.post('/api/admin/settings', adminAuth, (req, res) => {
   const b = req.body, s = req.d.settings;
   if (b.title !== undefined) s.title = clean(b.title, 80);
@@ -798,6 +816,7 @@ app.post('/api/admin/settings', adminAuth, (req, res) => {
   if (b.showPath !== undefined) s.showPath = !!b.showPath;
   if (b.showMap !== undefined) s.showMap = !!b.showMap;
   if (b.codeword !== undefined) s.codeword = clean(b.codeword, 30).toUpperCase().replace(/[^A-Z]/g, '');
+  if (b.audience !== undefined) s.audience = tasks.normAudience(b.audience);
   changed(req.d);
   res.json(s);
 });

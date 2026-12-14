@@ -314,3 +314,13 @@ details.team-row[open] { border-color: var(--accent); }
 .act-log span { color: var(--muted); }
 .nav button[hidden] { display: none; }
 .via-dot.free { background: #ff9a3d; }
+
+/* ---- uitleg-knopjes (ⓘ) ---- */
+.info-i { display: inline-flex; align-items: center; justify-content: center; width: 17px; height: 17px; margin-left: 6px; border-radius: 50%;
+  border: 1.5px solid var(--muted, #8a97b0); color: var(--muted, #8a97b0); font: italic 700 11px/1 Georgia, 'Times New Roman', serif;
+  cursor: help; vertical-align: middle; flex: none; user-select: none; -webkit-user-select: none; position: relative; }
+.info-i::before { content: ''; position: absolute; inset: -8px; } /* groter tikvlak op de telefoon */
+.info-i:hover, .info-i:focus-visible { color: var(--accent, #4dd2ff); border-color: var(--accent, #4dd2ff); outline: none; }
+.info-tip { position: fixed; z-index: 10000; display: none; padding: 10px 12px; border-radius: 10px; background: #0f1830; color: #e8eefc;
+  border: 1px solid rgba(255,255,255,.15); box-shadow: 0 10px 30px rgba(0,0,0,.45); font-size: .85rem; line-height: 1.45; font-style: normal; font-weight: 400; text-align: left; }
+.tab-head { display: flex; align-items: center; margin: 0 0 10px; font-size: 1.05em; }

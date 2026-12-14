@@ -1,6 +1,7 @@
 (() => {
   const $ = id => document.getElementById(id);
   const esc = App.esc;
+  const info = Uitleg.info;
   const api = (path, body, method) => App.api(path, body, 'adminToken', method);
   const TYPES = { checkin: 'Alleen inchecken', vraag: 'Open vraag', keuze: 'Meerkeuze', opdracht: 'Opdracht (gedaan-knop)', foto: 'Foto-opdracht' };
 
@@ -264,6 +265,7 @@
     document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
     if (tab !== 'hoofd') clearInterval(hoofdTimer);
     ({ hoofd: renderHoofd, stappen: renderSteps, droppings: renderDroppings, punten: renderPoints, teams: renderTeams, zones: renderZones, route: renderPaths, schatten: renderTreasures, fotos: renderPhotos, live: renderLive, instellingen: renderSettings })[tab]();
+    $('tab').insertAdjacentHTML('afterbegin', Uitleg.tabHeader(tab));
     const pending = state.photos.filter(p => p.status === 'wacht').length;
     document.querySelector('[data-tab=fotos]').innerHTML = `<i>📸</i>Foto's${pending ? `<b class="badge">${pending}</b>` : ''}`;
     const live = (state.teams || []).filter(t => { const pos = state.progress && state.progress[t.id] && state.progress[t.id].pos; return pos && Date.now() - pos.ts < 240000; }).length;
@@ -446,19 +448,53 @@
   }
 
   // ---- hele tocht van een bepaalde duur ----
+  // ---- doelgroep voor de automatische opdrachten ----
+  const AGES = [[1, '6 – 9 jaar'], [2, '10 – 12 jaar'], [3, '13 – 15 jaar'], [4, '16 – 18 jaar'], [5, 'Volwassenen'], ['gemengd', 'Gemengd (families)']];
+  const THEMES = [['water', 'Waterscouting / zee en water'], ['scouting', 'Scouting (land)'], ['algemeen', 'Algemeen, zonder thema']];
+  const aud = () => state.audience || { age: 4, theme: 'algemeen', dark: true, name: '' };
+  function audienceText() {
+    const a = aud(), age = (AGES.find(x => String(x[0]) === String(a.age)) || AGES[3])[1];
+    const theme = { water: 'waterscouting', scouting: 'scouting', algemeen: 'algemeen' }[a.theme];
+    return `${a.name ? a.name + ', ' : ''}${age.toLowerCase()}, ${theme}, ${a.dark ? 'in het donker' : 'overdag'}`;
+  }
+  function audienceBlock() {
+    const a = aud();
+    return `<details class="section" id="audBox" style="margin:0" ${gen.audOpen ? 'open' : ''}><summary>🎯 Doelgroep: <span class="muted">${App.esc(audienceText())}</span></summary>
+      <div class="stack" style="margin-top:8px">
+        <div class="grid2">
+          <div><label>Leeftijd ${info('Bepaalt de moeilijkheid en de toon van de opdrachten. Bij Gemengd worden alleen opdrachten gekozen die zowel voor kinderen vanaf ongeveer 10 jaar als voor volwassenen geschikt zijn.')}</label><select id="aAge">${AGES.map(([v, t]) => `<option value="${v}" ${String(v) === String(a.age) ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+          <div><label>Moment ${info('In het donker komen opdrachten met zaklampen, sterren en nachtfoto\'s. Overdag worden die overgeslagen en komen er opdrachten voor die daglicht nodig hebben.')}</label><select id="aDark"><option value="1" ${a.dark ? 'selected' : ''}>In het donker</option><option value="0" ${a.dark ? '' : 'selected'}>Overdag</option></select></div>
+        </div>
+        <div><label>Thema ${info('Waterscouting voegt vragen toe over varen, knopen en zeemanskennis. Scouting voegt spoortekens, knopen en kampvaardigheden toe. Algemeen laat alle themavragen weg.')}</label><select id="aTheme">${THEMES.map(([v, t]) => `<option value="${v}" ${v === a.theme ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+        <div><label>Groepsnaam ${info('Deze naam wordt in sommige opdrachten gebruikt, bijvoorbeeld bij een yell of als tekst in het zand. Leeg laten gebruikt de naam van het onderdeel.')}</label><input id="aName" maxlength="40" value="${App.esc(a.name || '')}" placeholder="Bijvoorbeeld De Wilde Vaart"></div>
+        <p class="muted" style="font-size:.8em;margin:0">Wordt bewaard voor deze dropping en geldt ook voor de knop 💡 bij een punt. Bestaande opdrachten veranderen niet.</p>
+      </div></details>`;
+  }
+  function bindAudience() {
+    if (!$('audBox')) return;
+    $('audBox').ontoggle = e => { gen.audOpen = e.target.open; };
+    const save = async () => {
+      const audience = { age: $('aAge').value === 'gemengd' ? 'gemengd' : Number($('aAge').value), dark: $('aDark').value === '1', theme: $('aTheme').value, name: $('aName').value.trim() };
+      try { await api('/api/admin/settings', { audience }); state.audience = audience; App.toast('🎯 Doelgroep opgeslagen', 'good'); renderTab(); }
+      catch (e) { App.toast(e.message, 'bad'); }
+    };
+    for (const id of ['aAge', 'aDark', 'aTheme', 'aName']) $(id).onchange = save;
+  }
+
   function tourCard() {
     const km = m => { const count = Math.min(16, Math.max(4, Math.round(m / 12))); return { count, km: Math.max(1.5, (m - count * 5) / 60 * 4.5) }; };
     const est = km(gen.minutes);
     const hasFinish = gen.end && gen.start && App.distance(gen.start, gen.end) > 300;
     return `<div class="section stack">
       <h3>🧭 Hele tocht maken</h3>
-      <div class="muted" style="font-size:.85em">Maakt vanaf de start een tocht over paden langs leuke plekken (strand, haven, uitkijkpunten, monumenten), buiten het verboden gebied, met de opdrachten alvast ingevuld.</div>
+      <div class="muted" style="font-size:.85em">Stelt vanaf de start een complete tocht samen over bestaande paden, langs bezienswaardigheden in de omgeving en buiten de verboden gebieden. Bij elk punt staat een opdracht klaar die past bij de plek en bij de doelgroep hieronder.</div>
+      ${audienceBlock()}
       <div class="grid2">
         <div><label>Duur</label><select id="tMin">${[60, 90, 120, 150, 180, 210, 240].map(m => `<option value="${m}" ${m === gen.minutes ? 'selected' : ''}>${m >= 60 ? (m / 60).toString().replace('.', ',') + ' uur' : m + ' min'}</option>`).join('')}</select></div>
         <div><label>Foto-opdracht</label><select id="tPhoto">${[[0, 'nooit'], [2, 'om de 2 punten'], [3, 'om de 3 punten'], [4, 'om de 4 punten']].map(([v, t]) => `<option value="${v}" ${v === gen.photoEvery ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
       </div>
       ${hasFinish ? `<label style="display:flex;gap:8px;align-items:center;color:var(--text);font-size:.85em"><input type="checkbox" id="tLoop" ${gen.loop ? 'checked' : ''}> Rondje terug naar de start (uit: met een omweg naar de finish)</label>` : ''}
-      <p class="hint">≈ ${est.km.toFixed(1).replace('.', ',')} km lopen en ${est.count} punten met opdrachten (±5 min per punt). Opdrachten voor de Wilde Vaart: 17 jaar, 's avonds, één groep, met af en toe een foto-opdracht.</p>
+      <p class="hint">≈ ${est.km.toFixed(1).replace('.', ',')} km lopen en ${est.count} punten met opdrachten (±5 min per punt). Opdrachten voor: ${audienceText()}.</p>
       <button class="btn" id="tGo" ${gen.start && !gen.busy ? '' : 'disabled'}>${gen.busy ? '⏳ Tocht bedenken… (kan 30 sec duren)' : '🪄 Maak tocht'}</button>
       ${gen.start ? '' : '<p class="muted" style="font-size:.8em;margin:0">Kies eerst de start bij stap 1.</p>'}
     </div>`;
@@ -475,6 +511,7 @@
   }
 
   function bindTour() {
+    bindAudience();
     if (!$('tGo')) return;
     $('tMin').onchange = e => { gen.minutes = Number(e.target.value); renderTab(); };
     $('tPhoto').onchange = e => { gen.photoEvery = Number(e.target.value); };
@@ -548,7 +585,7 @@
     const hide = inSteps ? ' style="display:none"' : '';
     return `<div class="section stack">
       <h3>🪄 Route automatisch maken</h3>
-      <div class="muted" style="font-size:.85em">Berekent een route over echte paden en wegen uit OpenStreetMap, buiten de rode zones, en zet punten bij bankjes, uitkijkpunten en monumenten onderweg.</div>
+      <div class="muted" style="font-size:.85em">Berekent een route van start naar finish over bestaande wegen en paden uit OpenStreetMap, buiten de verboden gebieden. Onderweg komen de punten bij bezienswaardigheden zoals uitkijkpunten, monumenten en kunstwerken.</div>
       <div class="row"${hide}><div class="grow" style="font-size:.9em">🟠 Start (dropplek): <span class="muted">${p(gen.start)}</span></div><button class="btn ghost small" id="pickStart">Kies op kaart</button></div>
       <div class="row"${hide}><div class="grow" style="font-size:.9em">🏁 Finish: <span class="muted">${p(gen.end)}</span></div><button class="btn ghost small" id="pickEnd">Kies op kaart</button></div>
       ${gen.editPath ? '' : `<button class="btn" id="genPreview" ${gen.start && gen.end && !gen.busy ? '' : 'disabled'}>${gen.busy ? '⏳ Paden ophalen… (kan 30 sec duren)' : gen.options ? '🔄 Opnieuw berekenen' : '🔍 Bereken routes'}</button>`}
@@ -558,7 +595,7 @@
         ${gen.free ? '' : `<label style="display:flex;gap:8px;align-items:center;color:var(--text);font-size:.85em"><input type="checkbox" id="genDrawFree" ${gen.drawFree ? 'checked' : ''}> 📏 Vrij tekenen: gesleepte bolletjes maken een recht stuk, van de weg af (strand, veld)</label>`}
         ${gen.editPath ? '' : `<div class="grid2"><div><label>Punten onderweg</label><input id="genCount" type="number" min="0" max="20" value="${gen.count}"></div>
         <label style="display:flex;gap:8px;align-items:center;color:var(--text);font-size:.85em"><input type="checkbox" id="genReplace" ${gen.replace ? 'checked' : ''}> Alle punten vervangen (ook start en finish)</label></div>
-        <label style="display:flex;gap:8px;align-items:center;color:var(--text);font-size:.85em"><input type="checkbox" id="genFill" ${gen.fill ? 'checked' : ''}> Opdrachten alvast invullen, passend bij de plek (Wilde Vaart, 17 jaar, 's avonds)</label>
+        <label style="display:flex;gap:8px;align-items:center;color:var(--text);font-size:.85em"><input type="checkbox" id="genFill" ${gen.fill ? 'checked' : ''}> Opdrachten alvast invullen, passend bij de plek en de doelgroep (${audienceText()})</label>
         ${state.points.length >= 2 ? `<label style="display:flex;gap:8px;align-items:center;color:var(--text);font-size:.85em"><input type="checkbox" id="genReplaceMid" ${gen.replaceMid ? 'checked' : ''}> Huidige tussenpunten vervangen (start en finish blijven)</label>` : ''}
         ${gen.tour ? `<p class="hint">≈ ${Math.round(gen.options[gen.chosen].length / 4500 * 60 + gen.count * 5)} minuten met ${gen.count} punten.</p>` : ''}
         ${state.paths.length ? `<label style="display:flex;gap:8px;align-items:center;color:var(--text);font-size:.85em"><input type="checkbox" id="genReplacePaths" ${gen.replacePaths ? 'checked' : ''}> Oude route weghalen</label>` : ''}`}
@@ -650,7 +687,7 @@
     const el = $('tab');
     if (!gen.start && state.points.length) gen.start = { lat: state.points[0].lat, lng: state.points[0].lng };
     if (!gen.end && state.points.length > 1) { const l = state.points[state.points.length - 1]; gen.end = { lat: l.lat, lng: l.lng }; }
-    el.innerHTML = genCard() + `<p class="muted" style="font-size:.85em">Teken de wegen die de teams moeten lopen, om het bos heen. Schatten worden langs deze route verstopt. Een route die door een verboden zone gaat wordt rood.</p>
+    el.innerHTML = genCard() + `<p class="muted" style="font-size:.85em">Leg vast welke wegen de teams lopen. Verstopte schatten worden langs deze routes geplaatst. Een route die door een verboden gebied loopt, wordt rood weergegeven.</p>
       ${state.paths.map(r => `<div class="list-item" data-path="${r.id}"><div class="grow"><b>${esc(r.name)}</b>
         <div class="muted" style="font-size:.8em">${r.line.length} punten · ${App.fmtDist(lineLength(r.line))}${lineCrossesZone(r.line) ? ' · <span style="color:var(--bad)">⚠️ door verboden gebied</span>' : ' · ✅ buiten het bos'}</div></div>
         <button class="btn danger small">Verwijderen</button></div>`).join('')}
@@ -689,7 +726,7 @@
 
   // Verborgen schatten
   function renderTreasures(el = $('tab')) {
-    el.innerHTML = `<p class="muted" style="font-size:.85em">Schatten zijn onzichtbaar tot een team er binnen ${state.settings.treasureReveal} m langs loopt. Wie hem als eerste pakt krijgt alle punten, latere teams de helft. In het bos kun je geen schat leggen.</p>
+    el.innerHTML = `<p class="muted" style="font-size:.85em">Schatten zijn onzichtbaar tot een team er binnen ${state.settings.treasureReveal} m langs loopt. Wie hem als eerste pakt krijgt alle punten, latere teams de helft. In een verboden gebied kun je geen schat leggen.</p>
       <div class="card stack" style="padding:14px">
         <b>Automatisch langs de looproute</b>
         <div class="grid2"><div><label>Aantal</label><input id="scCount" type="number" value="5" min="1" max="30"></div>
@@ -817,9 +854,11 @@
     $('f_type').onchange = syncType;
     syncType();
     // Hulp: vult een passend idee in voor het gekozen soort punt; pas daarna nog aan en sla op
-    $('idea').onclick = () => {
+    $('idea').onclick = async () => {
       if ($('f_type').value === 'checkin') { $('f_type').value = 'vraag'; syncType(); }
-      const idea = pickIdea($('f_type').value);
+      // Eerst een idee passend bij de ingestelde doelgroep; lukt dat niet, dan een idee uit de vaste lijst
+      let idea;
+      try { idea = await api('/api/admin/idea?type=' + encodeURIComponent($('f_type').value)); } catch { idea = pickIdea($('f_type').value); }
       $('f_question').value = idea.question;
       $('f_hint').value = idea.hint || '';
       if (idea.answers !== undefined) $('f_answers').value = idea.answers;
@@ -1072,7 +1111,7 @@
     if (!gen.start && first) gen.start = { lat: first.lat, lng: first.lng };
     if (!gen.end && fin) gen.end = { lat: fin.lat, lng: fin.lng };
     const at = c => (c ? `<span style="color:var(--good)">✓ gekozen</span>` : '<span class="muted">nog niet gekozen</span>');
-    el.innerHTML = hint('Kies waar de teams gedropt worden en waar de finish is. Tik op een knop en daarna op de kaart.') + `
+    el.innerHTML = hint('Bepaal waar de teams worden afgezet en waar de tocht eindigt. Kies een knop en klik daarna op de kaart. Voor een rondwandeling kies je voor de finish dezelfde plek als de start.') + `
       <div class="list-item"><span class="dot" style="background:#ff7a3d"></span><div class="grow"><b>Start (dropplek)</b><div style="font-size:.85em">${at(gen.start)}</div></div><button class="btn ghost small" id="pickStart">📍 Kies op kaart</button></div>
       <div class="list-item"><span class="dot" style="background:#3ee08f"></span><div class="grow"><b>Finish</b><div style="font-size:.85em">${at(gen.end)}</div></div><button class="btn ghost small" id="pickEnd">🏁 Kies op kaart</button></div>
       <button class="btn block" id="sfSave" ${gen.start && gen.end ? '' : 'disabled'}>✅ Start en finish vastzetten</button>
@@ -1102,7 +1141,7 @@
     if (!gen.start && state.points.length) gen.start = { lat: state.points[0].lat, lng: state.points[0].lng };
     const fp = finishPoint();
     if (!gen.end && fp) gen.end = { lat: fp.lat, lng: fp.lng };
-    el.innerHTML = hint('Leg de route vast waarover de teams lopen. Automatisch over echte paden, of zelf tekenen langs de weg. Teken eerst een verboden gebied (zoals het bos), dan loopt de automatische route eromheen.') +
+    el.innerHTML = hint('Leg de route vast waarover de teams lopen. Stel eerst de verboden gebieden in; alle automatisch berekende routes lopen daar omheen. Kies daarna een complete tocht van een vaste duur, een route tussen start en finish, of teken de route zelf.') +
       `<details class="section" ${state.zones.length ? '' : 'open'}><summary>⛔ Verboden gebied <span class="muted">(${state.zones.length})</span></summary><div id="zoneBox" class="stack"></div></details>` +
       (gen.options ? '' : tourCard()) +
       genCard(true).replace('Route automatisch maken', 'Automatisch over paden') + `
@@ -1141,7 +1180,7 @@
   // Stap 3: punten op of naast de route
   function stepPoints(el) {
     const fin = finishPoint();
-    el.innerHTML = hint(`Zet punten op of naast de route: tik op de knop en daarna op de kaart. Vlak bij de route springt het punt vanzelf op de route. Tik op een punt om de opdracht in te vullen, met hulp van 💡.`) + `
+    el.innerHTML = hint(`Plaats de punten langs de route en geef elk punt een opdracht. Een punt dat je vlak bij de route zet, komt automatisch op de route en op de juiste plek in de volgorde. Klik op een punt in de lijst om de opdracht te bewerken; de knop 💡 vult een passend voorbeeld in.`) + `
       <button class="btn block" id="addPoint">➕ Punt op de route zetten</button>
       ${legWarnings()}
       <div>${state.points.map((x, i) => `
@@ -1180,7 +1219,7 @@
   // Stap 5: instellingen van de dropping
   function stepSettings(el) {
     renderSettings(el);
-    el.insertAdjacentHTML('afterbegin', hint('Laatste stap: naam, codewoord en hoe het spel werkt. Zet de testmodus uit voor het echte spel. Per stuk route stel je bij het punt zelf de kompasmodus en de straal in.'));
+    el.insertAdjacentHTML('afterbegin', hint('Stel de naam, het codewoord en de spelregels in. Controleer voor de start dat de testmodus uit staat. De straal en de kompasmodus stel je per punt in bij stap 3.'));
   }
 
   // ---- markeren op de kaart wat je aan het doen bent ----
