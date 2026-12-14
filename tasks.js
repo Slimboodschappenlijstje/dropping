@@ -13,7 +13,7 @@ const BY_KIND = {
     T('foto', 'Maak een panoramafoto van het uitzicht in het donker, met jullie silhouetten ervoor. Zet de telefoon in nachtmodus en houd hem stil.'),
   ],
   tower: [
-    T('keuze', 'Een vuurtoren heeft een eigen lichtkarakter. Wat betekent "Fl(2) 10s" op een zeekaart?', { options: ['Twee flitsen, elke 10 seconden herhaald', 'Twee minuten licht, 10 seconden donker', 'Zichtbaar tot 2 zeemijl, 10 meter hoog', 'Twee kleuren die elke 10 seconden wisselen'], correct: 0 }),
+    T('keuze', 'Zeemansvraag nu jullie bij een toren staan: een vuurtoren heeft een eigen lichtkarakter. Wat betekent "Fl(2) 10s" op een zeekaart?', { options: ['Twee flitsen, elke 10 seconden herhaald', 'Twee minuten licht, 10 seconden donker', 'Zichtbaar tot 2 zeemijl, 10 meter hoog', 'Twee kleuren die elke 10 seconden wisselen'], correct: 0 }),
     T('vraag', 'Schat de hoogte van deze toren in meters. Gebruik een trucje: hoe vaak past de langste van jullie erin?', { hint: 'Elke onderbouwde schatting telt.' }),
     T('foto', 'Fotografeer de toren van zo laag mogelijk, met één van jullie ervoor alsof je hem met één hand vasthoudt.'),
   ],

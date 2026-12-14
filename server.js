@@ -512,14 +512,12 @@ app.get('/api/admin/zoek', adminAuth, async (req, res) => {
 
 // Een gebied (wijk, centrum, park, strand) opzoeken met zijn omtrek, om als verboden zone te gebruiken.
 const areaCache = new Map();
-app.get('/api/admin/gebied', adminAuth, async (req, res) => {
-  const q = clean(req.query.q, 120).trim();
-  if (q.length < 2) return res.json([]);
-  if (areaCache.has(q)) return res.json(areaCache.get(q));
+async function searchArea(q) {
+  if (areaCache.has(q)) return areaCache.get(q);
   const wait = lastSearch + 1100 - Date.now();
   if (wait > 0) await new Promise(r => setTimeout(r, wait));
   lastSearch = Date.now();
-  try {
+  {
     const url = 'https://nominatim.openstreetmap.org/search?' + new URLSearchParams({
       q, format: 'jsonv2', limit: '8', countrycodes: 'nl', 'accept-language': 'nl', polygon_geojson: '1', polygon_threshold: '0.0002',
     });
@@ -534,7 +532,15 @@ app.get('/api/admin/gebied', adminAuth, async (req, res) => {
     const out = (await r.json()).map(x => ({ name: x.display_name, kind: x.type, polygon: ring(x.geojson) }))
       .filter(x => x.polygon && x.polygon.length <= 400);
     areaCache.set(q, out);
-    res.json(out);
+    return out;
+  }
+}
+
+app.get('/api/admin/gebied', adminAuth, async (req, res) => {
+  const q = clean(req.query.q, 120).trim();
+  if (q.length < 2) return res.json([]);
+  try {
+    res.json(await searchArea(q));
   } catch (e) {
     console.error('Gebied zoeken mislukt:', e.message);
     res.status(502).json({ error: 'Zoeken lukt nu even niet.' });
@@ -672,46 +678,52 @@ app.post('/api/admin/routegen/tour', express.json({ limit: '25mb' }), adminAuth,
   }
 });
 
-app.post('/api/admin/routegen/apply', adminAuth, (req, res) => {
-  const line = (Array.isArray(req.body.line) ? req.body.line : [])
+function applyRoute(d, body) {
+  const line = (Array.isArray(body.line) ? body.line : [])
     .map(c => [num(c[0], null), num(c[1], null)]).filter(c => c[0] !== null && c[1] !== null);
-  if (line.length < 2) return res.status(400).json({ error: 'Geen route ontvangen.' });
-  const count = Math.min(Math.max(Math.floor(num(req.body.count, 6)), 0), 20);
-  const side = req.body.side === 'rechtsom' ? 'rechtsom' : 'linksom';
-  const { points, total } = routegen.placePoints(req.d, line, count);
+  if (line.length < 2) return { error: 'Geen route ontvangen.' };
+  const count = Math.min(Math.max(Math.floor(num(body.count, 6)), 0), 20);
+  const side = body.side === 'rechtsom' ? 'rechtsom' : 'linksom';
+  const { points, total } = routegen.placePoints(d, line, count);
   const mk = (p, extra = {}) => ({
-    id: game.id('p'), name: clean(p.name, 80), lat: p.lat, lng: p.lng, radius: req.d.settings.radius, type: 'checkin',
+    id: game.id('p'), name: clean(p.name, 80), lat: p.lat, lng: p.lng, radius: d.settings.radius, type: 'checkin',
     intro: p.intro || '', question: '', answers: '', options: [], correct: 0, hint: '', points: 50, letter: '', kompas: false, ...extra,
   });
-  let mid = points.filter(p => !game.inZone(req.d, p.lat, p.lng)).map(p => mk(p));
-  if (req.body.fill) {
+  let mid = points.filter(p => !game.inZone(d, p.lat, p.lng)).map(p => mk(p));
+  if (body.fill) {
     // Opdrachten alvast invullen, passend bij de plek, met af en toe een foto-opdracht
-    const filled = tasks.fillTasks(points.filter(p => !game.inZone(req.d, p.lat, p.lng)), { photoEvery: Math.max(0, Math.floor(num(req.body.photoEvery, 3))) });
+    const filled = tasks.fillTasks(points.filter(p => !game.inZone(d, p.lat, p.lng)), { photoEvery: Math.max(0, Math.floor(num(body.photoEvery, 3))) });
     mid = filled.map(p => mk(p, { type: p.type, question: p.question, answers: p.answers, hint: p.hint, options: p.options, correct: p.correct, points: p.points }));
-    if (!req.d.settings.codeword) req.d.settings.codeword = tasks.wordFor(mid.length);
-    const word = req.d.settings.codeword;
+    if (!d.settings.codeword) d.settings.codeword = tasks.wordFor(mid.length);
+    const word = d.settings.codeword;
     // Letters van het codewoord verdelen over de punten
     for (let i = 0; i < word.length && i < mid.length; i++) mid[Math.floor(i * mid.length / word.length)].letter = word[i];
   }
-  if (req.body.replaceMid && !req.body.replace && req.d.points.length >= 2) {
-    const first = req.d.points[0], last = req.d.points[req.d.points.length - 1];
-    req.d.points = req.d.settings.lastIsFinish ? [first, ...mid, last] : [first, ...mid];
-  } else if (req.body.replace) {
+  if (body.replaceMid && !body.replace && d.points.length >= 2) {
+    const first = d.points[0], last = d.points[d.points.length - 1];
+    d.points = d.settings.lastIsFinish ? [first, ...mid, last] : [first, ...mid];
+  } else if (body.replace) {
     const [sLat, sLng] = line[0], [eLat, eLng] = line[line.length - 1];
-    req.d.points = [
+    d.points = [
       mk({ name: 'Start', lat: sLat, lng: sLng, intro: 'Welkom bij de dropping! Check hier in om te beginnen.' }),
       ...mid,
       mk({ name: 'Finish', lat: eLat, lng: eLng, intro: 'De laatste etappe, naar huis!' }, { points: 100 }),
     ];
-  } else if (req.d.settings.lastIsFinish && req.d.points.length) {
-    req.d.points.splice(req.d.points.length - 1, 0, ...mid);
+  } else if (d.settings.lastIsFinish && d.points.length) {
+    d.points.splice(d.points.length - 1, 0, ...mid);
   } else {
-    req.d.points.push(...mid);
+    d.points.push(...mid);
   }
-  req.d.paths.push({ id: game.id('r'), name: `Automatische route ${side} (${(total / 1000).toFixed(1).replace('.', ',')} km)`, line });
-  changed(req.d);
-  if (req.body.fill) logAct(req.d.org, `${req.d.settings.title}: tocht gemaakt (${(total / 1000).toFixed(1)} km, ${mid.length} punten)`);
-  res.json({ ok: true, added: mid.length, poi: points.filter(p => p.poi).length, total });
+  d.paths.push({ id: game.id('r'), name: `Automatische route ${side} (${(total / 1000).toFixed(1).replace('.', ',')} km)`, line });
+  changed(d);
+  if (body.fill) logAct(d.org, `${d.settings.title}: tocht gemaakt (${(total / 1000).toFixed(1)} km, ${mid.length} punten)`);
+  return { ok: true, added: mid.length, poi: points.filter(p => p.poi).length, total };
+}
+
+app.post('/api/admin/routegen/apply', adminAuth, (req, res) => {
+  const out = applyRoute(req.d, req.body);
+  if (out.error) return res.status(400).json(out);
+  res.json(out);
 });
 
 app.post('/api/admin/photo/:id', adminAuth, (req, res) => {
@@ -977,11 +989,58 @@ async function boot() {
     db = migrateDb(await store.init());
     store.save(db);
     console.log(`Opslag geladen (${store.usesDatabase() ? 'Postgres' : 'bestand'})`);
+    setTimeout(autoWildeVaart, 15000);
   } catch (e) {
     console.error('Database niet bereikbaar, opnieuw over 30 seconden:', e.message);
     setTimeout(boot, 30000);
   }
 }
+// Eenmalig: voor De Wilde Vaart een tocht van 2 uur programmeren tussen hun eigen start en finish
+// (Scheveningen), met Den Haag centrum (uitgaansgebied) als verboden gebied. De oude punten en
+// routes worden bewaard in d.backup, zodat het terug te zetten is.
+const AUTO_TOUR = 'wildevaart-tocht-1';
+async function autoWildeVaart(tries = 0) {
+  try {
+    db.autoDone = db.autoDone || {};
+    if (db.autoDone[AUTO_TOUR]) return;
+    // Niet eindeloos opnieuw proberen (bijv. als de server er steeds bij vastloopt)
+    const triesKey = AUTO_TOUR + '-pogingen';
+    if ((db.autoDone[triesKey] || 0) >= 4) return console.log('Auto-tocht: na 4 pogingen gestopt');
+    db.autoDone[triesKey] = (db.autoDone[triesKey] || 0) + 1; store.save(db);
+    const org = db.orgs.find(o => /wilde\s*vaart/i.test(o.name));
+    if (!org) return console.log('Auto-tocht: geen onderdeel De Wilde Vaart');
+    const near = p => p && p.lat > 51.95 && p.lat < 52.2 && p.lng > 4.1 && p.lng < 4.45;
+    const list = db.droppings.filter(d => d.org === org.id && d.points.length >= 2 && near(d.points[0]));
+    if (!list.length) { return console.log('Auto-tocht: geen dropping van De Wilde Vaart met start bij Den Haag/Scheveningen'); }
+    // De meest recent gebruikte (anders de eerste) dropping met een start daar
+    const d = list.find(x => x.active) || list[list.length - 1];
+    const start = { lat: d.points[0].lat, lng: d.points[0].lng };
+    const lastP = d.points[d.points.length - 1];
+    const end = d.settings.lastIsFinish ? { lat: lastP.lat, lng: lastP.lng } : null;
+    console.log(`Auto-tocht voor "${d.settings.title}" vanaf ${start.lat.toFixed(4)},${start.lng.toFixed(4)}`);
+    // Verboden gebied: Den Haag centrum met het uitgaansgebied
+    if (!d.zones.some(z => /centrum/i.test(z.name))) {
+      const area = (await searchArea('Centrum, Den Haag')).find(a => /Centrum/.test(a.name));
+      if (!area) throw new Error('gebied Centrum, Den Haag niet gevonden');
+      d.zones.push({ id: game.id('z'), name: 'Den Haag centrum (uitgaansgebied, verboden)', polygon: area.polygon });
+    }
+    const r = await routegen.tour(d, start, end, 120);
+    if (r.error) throw new Error(r.error);
+    d.backup = { at: Date.now(), reason: 'voor de automatische tocht', points: JSON.parse(JSON.stringify(d.points)), paths: JSON.parse(JSON.stringify(d.paths)) };
+    d.paths = [];
+    const o = r.options[0];
+    const out = applyRoute(d, { line: o.line, side: o.side, count: r.plan.count, replaceMid: true, fill: true, photoEvery: 3 });
+    if (out.error) throw new Error(out.error);
+    db.autoDone[AUTO_TOUR] = { at: Date.now(), dropping: d.id, km: out.total / 1000, minutes: r.minutes, points: out.added };
+    changed(d);
+    logAct(org.id, `${d.settings.title}: tocht van 2 uur automatisch geprogrammeerd (${(out.total / 1000).toFixed(1)} km, ${out.added} punten, Den Haag centrum verboden)`);
+    console.log(`Auto-tocht klaar: ${(out.total / 1000).toFixed(1)} km, ~${r.minutes} min, ${out.added} punten`);
+  } catch (e) {
+    console.error('Auto-tocht mislukt:', e.message);
+    if (tries < 3) setTimeout(() => autoWildeVaart(tries + 1), 120000);
+  }
+}
+
 server.listen(PORT, () => console.log(`Dropping draait op poort ${PORT}`));
 boot();
 
