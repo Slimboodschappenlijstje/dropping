@@ -15,15 +15,24 @@ const WAY_COST = {
   residential: 1.25, unclassified: 1.3, service: 1.35, tertiary: 1.8, steps: 2,
 };
 
+// Leuke plekken. key verwijst naar de opdrachten in tasks.js.
 const POI_KINDS = [
-  { test: t => t.tourism === 'viewpoint', label: 'Uitkijkpunt', score: 4, intro: 'Zoek het uitkijkpunt.' },
-  { test: t => t.man_made === 'tower' || t.tower, label: 'Uitkijktoren', score: 4, intro: 'Zoek de toren.' },
-  { test: t => !!t.historic, label: 'Monument', score: 3, intro: 'Hier staat iets historisch. Zoek het!' },
-  { test: t => t.tourism === 'artwork', label: 'Kunstwerk', score: 3, intro: 'Zoek het kunstwerk.' },
-  { test: t => t.tourism === 'picnic_site' || t.leisure === 'picnic_table', label: 'Picknickplek', score: 2, intro: 'Zoek de picknickplek.' },
-  { test: t => t.amenity === 'shelter', label: 'Schuilhut', score: 2, intro: 'Zoek de schuilhut.' },
-  { test: t => t.tourism === 'information', label: 'Informatiebord', score: 1.5, intro: 'Zoek het bord langs het pad.' },
-  { test: t => t.amenity === 'bench', label: 'Bankje', score: 1, intro: 'Zoek het bankje langs het pad.' },
+  { key: 'lighthouse', test: t => t.man_made === 'lighthouse' || /light/.test(t['seamark:type'] || ''), label: 'Vuurtoren', score: 5, intro: 'Zoek het licht.' },
+  { key: 'viewpoint', test: t => t.tourism === 'viewpoint', label: 'Uitkijkpunt', score: 4, intro: 'Zoek het uitkijkpunt.' },
+  { key: 'tower', test: t => t.man_made === 'tower' || t.man_made === 'beacon' || /beacon/.test(t['seamark:type'] || ''), label: 'Toren', score: 4, intro: 'Zoek de toren.' },
+  { key: 'beach', test: t => t.natural === 'beach' || t.emergency === 'lifeguard' || t.leisure === 'beach_resort', label: 'Strand', score: 4, intro: 'Ga naar het strand.' },
+  { key: 'harbour', test: t => t.leisure === 'marina' || t.leisure === 'slipway' || !!t.harbour, label: 'Haven', score: 4, intro: 'Zoek de boten.' },
+  { key: 'windmill', test: t => t.man_made === 'windmill' || t.man_made === 'watermill', label: 'Molen', score: 4, intro: 'Zoek de molen.' },
+  { key: 'historic', test: t => !!t.historic, label: 'Monument', score: 3, intro: 'Hier staat iets historisch. Zoek het!' },
+  { key: 'artwork', test: t => t.tourism === 'artwork', label: 'Kunstwerk', score: 3, intro: 'Zoek het kunstwerk.' },
+  { key: 'bridge', test: t => t.bridge === 'yes' && !!t.highway, label: 'Brug', score: 2.5, intro: 'Zoek de brug.' },
+  { key: 'church', test: t => t.amenity === 'place_of_worship', label: 'Kerk', score: 2.5, intro: 'Zoek de toren of het gebouw.' },
+  { key: 'picnic', test: t => t.tourism === 'picnic_site' || t.leisure === 'picnic_table', label: 'Picknickplek', score: 2, intro: 'Zoek de picknickplek.' },
+  { key: 'shelter', test: t => t.amenity === 'shelter', label: 'Schuilhut', score: 2, intro: 'Zoek de schuilhut.' },
+  { key: 'playground', test: t => t.leisure === 'playground', label: 'Speeltuin', score: 1.5, intro: 'Zoek de speeltuin.' },
+  { key: 'tree', test: t => t.natural === 'tree' && !!(t.name || t.denotation === 'natural_monument'), label: 'Bijzondere boom', score: 2, intro: 'Zoek de bijzondere boom.' },
+  { key: 'information', test: t => t.tourism === 'information', label: 'Informatiebord', score: 1.5, intro: 'Zoek het bord langs het pad.' },
+  { key: 'bench', test: t => t.amenity === 'bench', label: 'Bankje', score: 1, intro: 'Zoek het bankje langs het pad.' },
 ];
 
 let cache = null; // { key, graph, pois }
@@ -58,12 +67,21 @@ function overpassQuery(b) {
 (
   way["highway"~"^(${Object.keys(WAY_COST).join('|')})$"](${box});
   node["tourism"~"^(viewpoint|picnic_site|artwork|information)$"](${box});
-  node["amenity"~"^(bench|shelter)$"](${box});
+  node["amenity"~"^(bench|shelter|place_of_worship)$"](${box});
   node["historic"](${box});
-  node["man_made"="tower"](${box});
-  node["leisure"="picnic_table"](${box});
+  node["man_made"~"^(tower|lighthouse|windmill|watermill|beacon)$"](${box});
+  node["leisure"~"^(picnic_table|playground|slipway|marina|beach_resort)$"](${box});
+  node["emergency"="lifeguard"](${box});
+  node["natural"="tree"]["name"](${box});
 );
-out geom qt;`;
+out geom qt;
+(
+  way["natural"="beach"](${box});
+  way["leisure"~"^(marina|playground)$"](${box});
+  way["amenity"="place_of_worship"](${box});
+  way["man_made"~"^(lighthouse|windmill|tower)$"](${box});
+);
+out center qt;`;
   return q;
 }
 
@@ -108,8 +126,17 @@ function buildGraph(state, osm) {
       }
       continue;
     }
+    if (el.type === 'way' && el.center && el.tags) {
+      const kind = POI_KINDS.find(k => k.test(el.tags));
+      if (kind && !inZone(state, el.center.lat, el.center.lon)) pois.push({ lat: el.center.lat, lng: el.center.lon, name: el.tags.name || kind.label, kind });
+      continue;
+    }
     if (el.type !== 'way' || !el.geometry || !el.nodes) continue;
     const tags = el.tags || {};
+    if (tags.bridge === 'yes' && el.geometry.length > 1) {
+      const g = el.geometry[Math.floor(el.geometry.length / 2)];
+      if (g && !inZone(state, g.lat, g.lon)) pois.push({ lat: g.lat, lng: g.lon, name: tags.name || 'Brug', kind: POI_KINDS.find(k => k.key === 'bridge') });
+    }
     const factor = WAY_COST[tags.highway];
     if (!factor || blocked(tags)) continue;
     for (let i = 0; i < el.nodes.length; i++) {
@@ -201,34 +228,24 @@ async function preview(state, start, end, osm, via = []) {
   const b = bboxFor(state, start, end);
   if (tooBig(b)) return { error: `Start en finish liggen te ver uit elkaar (gebied ${b.km.w.toFixed(1).replace('.', ',')} × ${b.km.h.toFixed(1).replace('.', ',')} km). Kies ze dichter bij elkaar, of teken de route zelf.` };
   const key = JSON.stringify([b, state.zones]);
-  if (osm && Array.isArray(osm.elements)) cache = { key, ...buildGraph(state, osm) };
+  // Gegevens van een eerder opgehaald (groter) gebied hergebruiken als alles erin past, bijvoorbeeld na een hele tocht
+  const covers = cache && cache.bbox && cache.zones === JSON.stringify(state.zones)
+    && [start, end, ...via].every(p => p.lat > cache.bbox.s && p.lat < cache.bbox.n && p.lng > cache.bbox.w && p.lng < cache.bbox.e);
+  if (osm && Array.isArray(osm.elements)) cache = { key, bbox: b, zones: JSON.stringify(state.zones), ...buildGraph(state, osm) };
+  else if (covers) { /* bestaande gegevens gebruiken */ }
   else if (!cache || cache.key !== key) {
     cache = null; // oude gegevens eerst loslaten, dan past het beter in het geheugen
     console.log(`Paden ophalen: ${b.km.w.toFixed(1)} x ${b.km.h.toFixed(1)} km`);
-    cache = { key, ...buildGraph(state, await fetchOverpass(b)) };
+    cache = { key, bbox: b, zones: JSON.stringify(state.zones), ...buildGraph(state, await fetchOverpass(b)) };
     console.log(`Paden geladen: ${cache.nodes.size} knooppunten`);
   }
   const graph = cache;
   const s = nearestNode(graph, start), e = nearestNode(graph, end);
   if (s.id == null || e.id == null) return { error: 'Geen paden gevonden in dit gebied.' };
-  if (s.dist > 400 || e.dist > 400) return { error: 'Start of finish ligt te ver van een pad. Zet ze dichter bij een weg.' };
+  if (s.dist > 800 || e.dist > 800) return { error: 'Start of finish ligt te ver van een pad (meer dan 800 m). Zet ze dichter bij een weg.' };
   if (via.length) {
-    // Eén route langs alle tussenpunten
-    const stops = [s.id];
-    for (const v of via) {
-      const n = nearestNode(graph, v);
-      if (n.id == null || n.dist > 300) return { error: 'Daar ligt geen pad in de buurt. Sleep het punt naar een weg of pad.' };
-      stops.push(n.id);
-    }
-    stops.push(e.id);
-    let ids = [stops[0]];
-    for (let i = 1; i < stops.length; i++) {
-      if (stops[i] === stops[i - 1]) continue;
-      const part = shortest(graph, stops[i - 1], stops[i]);
-      if (!part) return { error: 'Langs dat punt is geen route buiten het verboden gebied.' };
-      ids = ids.concat(part.slice(1));
-    }
-    const line = lineOf(graph, ids);
+    const line = routeVia(graph, start, end, via);
+    if (line.error) return line;
     return { ok: true, options: [{ line, length: Math.round(lengthOf(line)), side: sideOf(line, start, end) }], pois: graph.pois.length };
   }
   const a = shortest(graph, s.id, e.id);
@@ -248,6 +265,30 @@ async function preview(state, start, end, osm, via = []) {
     if (overlap > 0.8 || options[0].side === options[1].side && overlap > 0.5) options.pop();
   }
   return { ok: true, options, pois: graph.pois.length };
+}
+
+// Route langs tussenpunten. Een tussenpunt met free: true wordt met een rechte lijn bereikt
+// (bijvoorbeeld over het strand of een veld zonder paden); de rest gaat over de paden.
+// penalize: al gebruikte stukken duurder maken, zodat een rondje niet dezelfde weg terug neemt.
+function routeVia(graph, start, end, via, penalize) {
+  const stops = [start, ...via, end];
+  const node = p => nearestNode(graph, p);
+  const line = [[start.lat, start.lng]];
+  const push = c => { const l = line[line.length - 1]; if (!l || l[0] !== c[0] || l[1] !== c[1]) line.push(c); };
+  const penalty = penalize ? new Map() : null;
+  for (let i = 1; i < stops.length; i++) {
+    const a = stops[i - 1], b = stops[i];
+    if (b.free) { push([b.lat, b.lng]); continue; }
+    const na = node(a), nb = node(b);
+    if (na.id == null || nb.id == null) return { error: 'Geen paden gevonden in dit gebied.' };
+    if (nb.dist > 300) return { error: 'Daar ligt geen pad in de buurt. Sleep het punt naar een weg of pad, of zet dat stuk op "vrij tekenen".' };
+    const ids = na.id === nb.id ? [na.id] : shortest(graph, na.id, nb.id, penalty);
+    if (!ids) return { error: 'Langs dat punt is geen route buiten het verboden gebied.' };
+    if (penalty) for (let k = 1; k < ids.length; k++) { penalty.set(ids[k - 1] + '|' + ids[k], 5); penalty.set(ids[k] + '|' + ids[k - 1], 5); }
+    for (const c of lineOf(graph, ids)) push(c);
+    if (nb.dist > 15) push([b.lat, b.lng]);
+  }
+  return line;
 }
 
 // Verdeel `count` punten gelijkmatig langs de lijn, liefst bij een leuke plek in de buurt.
@@ -271,21 +312,137 @@ function placePoints(state, line, count) {
     let best = null, bestScore = -Infinity;
     pois.forEach((p, i) => {
       if (used.has(i) || Math.abs(p.at - target) > spacing * 0.35) return;
-      const score = p.kind.score - p.off / 60 - Math.abs(p.at - target) / spacing;
+      // Liever afwisseling: zelfde soort of naam vlak na elkaar kost punten
+      const prev = out[out.length - 1];
+      const same = out.filter(o => o.kind === p.kind.key).length;
+      const dup = out.some(o => o.name === p.name) ? 3 : 0;
+      const score = p.kind.score - p.off / 60 - Math.abs(p.at - target) / spacing - same * 0.6 - (prev && prev.kind === p.kind.key ? 1 : 0) - dup;
       if (score > bestScore) { bestScore = score; best = i; }
     });
     if (best != null) {
       used.add(best);
       const p = pois[best];
-      out.push({ name: p.name, lat: p.lat, lng: p.lng, intro: p.kind.intro, poi: true });
+      out.push({ name: p.name, lat: p.lat, lng: p.lng, intro: p.kind.intro, poi: true, kind: p.kind.key });
     } else {
       const i = cum.findIndex(c => c >= target);
-      out.push({ name: `Punt onderweg ${k}`, lat: line[i][0], lng: line[i][1], intro: 'Volg het pad.', poi: false });
+      out.push({ name: `Punt onderweg ${k}`, lat: line[i][0], lng: line[i][1], intro: 'Volg de route.', poi: false, kind: '' });
     }
   }
   return { points: out, total: Math.round(total) };
 }
 
+// ---- hele tocht van een bepaalde duur ----
+// Lopen in het donker met een groep: ongeveer 4,5 km per uur, plus ongeveer 5 minuten per punt.
+const WALK_KMH = 4.5, MIN_PER_POINT = 5;
+function tourPlan(minutes) {
+  const count = Math.min(16, Math.max(4, Math.round(minutes / 12)));
+  // iets ruimer plannen zodat de tocht zeker de gevraagde duur haalt
+  const walkKm = Math.max(1.5, (minutes - count * MIN_PER_POINT) / 60 * WALK_KMH * 1.08);
+  return { count, walkKm };
+}
+
+// Graaf voor een gebied rond een middelpunt met straal r (meter)
+async function graphAround(state, center, rMeters, osm) {
+  const dLat = rMeters / 111000, dLng = rMeters / (111000 * Math.cos(center.lat * Math.PI / 180));
+  const corner1 = { lat: center.lat - dLat, lng: center.lng - dLng }, corner2 = { lat: center.lat + dLat, lng: center.lng + dLng };
+  const b = { s: corner1.lat, n: corner2.lat, w: corner1.lng, e: corner2.lng };
+  b.km = { h: (b.n - b.s) * 111, w: (b.e - b.w) * 111 * Math.cos(center.lat * Math.PI / 180) };
+  if (b.km.h > 9.5 || b.km.w > 9.5) throw Object.assign(new Error('Te groot gebied'), { user: 'De tocht wordt te lang voor de kaartgegevens. Kies een kortere duur.' });
+  const key = JSON.stringify([b, state.zones]);
+  if (osm && Array.isArray(osm.elements)) cache = { key, bbox: b, zones: JSON.stringify(state.zones), ...buildGraph(state, osm) };
+  else if (!cache || cache.key !== key) {
+    cache = null;
+    console.log(`Paden ophalen (tocht): ${b.km.w.toFixed(1)} x ${b.km.h.toFixed(1)} km`);
+    cache = { key, bbox: b, zones: JSON.stringify(state.zones), ...buildGraph(state, await fetchOverpass(b)) };
+    console.log(`Paden geladen: ${cache.nodes.size} knooppunten`);
+  }
+  return { graph: cache, bbox: b };
+}
+
+// Bedenkt een tocht van ongeveer `minutes` minuten: een rondje terug naar de start, of van start naar finish
+// met een omweg. Probeert verschillende richtingen en groottes en kiest de tocht die het best past:
+// juiste lengte, weinig dubbel lopen en veel leuke plekken onderweg.
+async function tour(state, start, end, minutes, osm) {
+  const plan = tourPlan(minutes);
+  const L = plan.walkKm * 1000;
+  const loop = !end || distance(start, end) < 300;
+  const finish = loop ? start : end;
+  const mid = loop ? start : { lat: (start.lat + end.lat) / 2, lng: (start.lng + end.lng) / 2 };
+  const reach = loop ? L / Math.PI * 0.75 : Math.max(L / 2.4, distance(start, end) / 2 + 300);
+  const { graph, bbox } = await graphAround(state, mid, reach + 600, osm);
+  if (!graph.nodes.size) return { error: 'Geen paden gevonden rond de start.' };
+  const s = nearestNode(graph, start);
+  if (s.dist > 800) return { error: 'De start ligt te ver van een pad (meer dan 800 m).' };
+  const kLng = 1 / Math.cos(start.lat * Math.PI / 180);
+  const offset = (p, meters, ang) => ({ lat: p.lat + Math.cos(ang) * meters / 111000, lng: p.lng + Math.sin(ang) * meters / 111000 * kLng });
+  // Tussenpunt naar een leuke plek in de buurt trekken als die er is
+  const nice = p => {
+    let best = null, bd = 260;
+    for (const q of graph.pois) { const d = distance(p, q); if (d < bd && q.kind.score >= 2) { bd = d; best = q; } }
+    return best ? { lat: best.lat, lng: best.lng } : p;
+  };
+  const inBox = p => p.lat > bbox.s && p.lat < bbox.n && p.lng > bbox.w && p.lng < bbox.e;
+  const candidate = (scale, ang) => {
+    let via;
+    if (loop) {
+      // Cirkel die door de start gaat, middelpunt in richting `ang`
+      const r = L / (2 * Math.PI) * scale;
+      const c = offset(start, r, ang);
+      via = [ang + Math.PI * 1.5, ang, ang + Math.PI / 2].map(a => offset(c, r, a + Math.PI));
+    } else {
+      // Omweg: twee punten opzij van de rechte lijn start-finish
+      const D = distance(start, end), dirAng = Math.atan2((end.lng - start.lng) / kLng, end.lat - start.lat);
+      const h = Math.sqrt(Math.max(0, (L * scale / 2) ** 2 - (D / 2) ** 2)) * 0.8;
+      const side = ang > Math.PI ? -1 : 1;
+      via = [1 / 3, 2 / 3].map(f => offset(offset(start, D * f, dirAng), h, dirAng + side * Math.PI / 2));
+    }
+    via = via.map(nice).filter(inBox);
+    const line = routeVia(graph, start, finish, via, true);
+    if (line.error || line.length < 3) return null;
+    const len = lengthOf(line);
+    // Dubbel gelopen stukken tellen
+    const seen = new Set(); let dup = 0;
+    for (let i = 1; i < line.length; i++) {
+      const k1 = line[i - 1].join() + '|' + line[i].join(), k2 = line[i].join() + '|' + line[i - 1].join();
+      if (seen.has(k1) || seen.has(k2)) dup += distance({ lat: line[i - 1][0], lng: line[i - 1][1] }, { lat: line[i][0], lng: line[i][1] });
+      seen.add(k1);
+    }
+    const poiNear = graph.pois.filter(p => p.kind.score >= 2 && line.some((c, i) => i % 3 === 0 && distance(p, { lat: c[0], lng: c[1] }) < 80)).length;
+    const score = -Math.abs(len - L) / L * 3 - dup / len * 4 + Math.min(poiNear, 12) * 0.08;
+    return { line, len, via, score };
+  };
+  let best = null;
+  const dirs = loop ? 8 : 2;
+  for (let d = 0; d < dirs; d++) {
+    const ang = loop ? d * Math.PI * 2 / dirs : d * Math.PI + 0.5;
+    let scale = 1;
+    for (let it = 0; it < 3; it++) {
+      const c = candidate(scale, ang);
+      if (!c) break;
+      if (!best || c.score > best.score) best = c;
+      const ratio = L / c.len;
+      if (Math.abs(1 - ratio) < 0.1) break;
+      scale *= Math.min(1.8, Math.max(0.55, ratio));
+    }
+  }
+  if (!best) return { error: 'Geen tocht gevonden buiten het verboden gebied. Teken de route zelf of kies een andere start.' };
+  return {
+    ok: true, loop, plan,
+    options: [{ line: best.line, length: Math.round(best.len), side: sideOf(best.line, start, finish) }],
+    via: best.via,
+    minutes: Math.round(best.len / 1000 / WALK_KMH * 60 + plan.count * MIN_PER_POINT),
+  };
+}
+
 function queryFor(state, start, end) { return overpassQuery(bboxFor(state, start, end)); }
 
-module.exports = { preview, placePoints, lengthOf, queryFor, OVERPASS };
+function tourQuery(state, start, end, minutes) {
+  const L = tourPlan(minutes).walkKm * 1000;
+  const loop = !end || distance(start, end) < 300;
+  const mid = loop ? start : { lat: (start.lat + end.lat) / 2, lng: (start.lng + end.lng) / 2 };
+  const reach = (loop ? L / Math.PI * 0.75 : Math.max(L / 2.4, distance(start, end) / 2 + 300)) + 600;
+  const dLat = reach / 111000, dLng = reach / (111000 * Math.cos(mid.lat * Math.PI / 180));
+  return overpassQuery({ s: mid.lat - dLat, n: mid.lat + dLat, w: mid.lng - dLng, e: mid.lng + dLng });
+}
+
+module.exports = { preview, placePoints, lengthOf, queryFor, tour, tourQuery, tourPlan, OVERPASS };

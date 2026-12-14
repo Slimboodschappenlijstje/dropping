@@ -313,3 +313,4 @@ details.team-row[open] { border-color: var(--accent); }
 .act-log time { color: var(--muted); grid-row: span 2; }
 .act-log span { color: var(--muted); }
 .nav button[hidden] { display: none; }
+.via-dot.free { background: #ff9a3d; }

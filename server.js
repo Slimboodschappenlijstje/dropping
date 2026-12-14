@@ -6,6 +6,7 @@ const { Server } = require('socket.io');
 const store = require('./store');
 const game = require('./game');
 const routegen = require('./routegen');
+const tasks = require('./tasks');
 
 const PORT = process.env.PORT || 3000;
 const ADMIN_PIN = process.env.ADMIN_PIN || 'beheer';
@@ -30,7 +31,7 @@ app.use((req, res, next) => {
 });
 
 const smallJson = express.json({ limit: '200kb' });
-const BIG_BODY = ['/api/photo', '/api/admin/import', '/api/admin/routegen/preview'];
+const BIG_BODY = ['/api/photo', '/api/admin/import', '/api/admin/routegen/preview', '/api/admin/routegen/tour'];
 app.use((req, res, next) => (BIG_BODY.includes(req.path) ? next() : smallJson(req, res, next)));
 // Altijd de nieuwste versie laten ophalen, ook op telefoons die agressief cachen.
 app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'], setHeaders: res => res.setHeader('Cache-Control', 'no-cache') }));
@@ -496,7 +497,7 @@ app.get('/api/admin/zoek', adminAuth, async (req, res) => {
   lastSearch = Date.now();
   try {
     const url = 'https://nominatim.openstreetmap.org/search?' + new URLSearchParams({
-      q, format: 'jsonv2', limit: '7', countrycodes: 'nl', 'accept-language': 'nl', viewbox: '5.55,52.12,5.78,52.00', bounded: '0',
+      q, format: 'jsonv2', limit: '7', countrycodes: 'nl', 'accept-language': 'nl',
     });
     const r = await fetch(url, { headers: { 'User-Agent': 'dropping-familieweekend/1.0 (https://dropping.onrender.com)' } });
     if (!r.ok) throw new Error('status ' + r.status);
@@ -509,10 +510,41 @@ app.get('/api/admin/zoek', adminAuth, async (req, res) => {
   }
 });
 
+// Een gebied (wijk, centrum, park, strand) opzoeken met zijn omtrek, om als verboden zone te gebruiken.
+const areaCache = new Map();
+app.get('/api/admin/gebied', adminAuth, async (req, res) => {
+  const q = clean(req.query.q, 120).trim();
+  if (q.length < 2) return res.json([]);
+  if (areaCache.has(q)) return res.json(areaCache.get(q));
+  const wait = lastSearch + 1100 - Date.now();
+  if (wait > 0) await new Promise(r => setTimeout(r, wait));
+  lastSearch = Date.now();
+  try {
+    const url = 'https://nominatim.openstreetmap.org/search?' + new URLSearchParams({
+      q, format: 'jsonv2', limit: '8', countrycodes: 'nl', 'accept-language': 'nl', polygon_geojson: '1', polygon_threshold: '0.0002',
+    });
+    const r = await fetch(url, { headers: { 'User-Agent': 'dropping-familieweekend/1.0 (https://dropping.onrender.com)' } });
+    if (!r.ok) throw new Error('status ' + r.status);
+    const ring = g => {
+      if (!g) return null;
+      const rings = g.type === 'Polygon' ? [g.coordinates[0]] : g.type === 'MultiPolygon' ? g.coordinates.map(p => p[0]) : [];
+      const best = rings.sort((a, b) => b.length - a.length)[0];
+      return best && best.length >= 4 ? best.slice(0, -1).map(([lng, lat]) => [Number(lat.toFixed(6)), Number(lng.toFixed(6))]) : null;
+    };
+    const out = (await r.json()).map(x => ({ name: x.display_name, kind: x.type, polygon: ring(x.geojson) }))
+      .filter(x => x.polygon && x.polygon.length <= 400);
+    areaCache.set(q, out);
+    res.json(out);
+  } catch (e) {
+    console.error('Gebied zoeken mislukt:', e.message);
+    res.status(502).json({ error: 'Zoeken lukt nu even niet.' });
+  }
+});
+
 app.get('/api/admin/state', adminAuth, (req, res) => res.json({ ...adminView(req.d), role: req.hoofd ? 'hoofd' : 'org' }));
 
 const POINT_TYPES = ['checkin', 'vraag', 'keuze', 'opdracht', 'foto'];
-const ZONE_ERROR = { error: 'Dit ligt in een verboden gebied (bos). Kies een plek erbuiten.' };
+const ZONE_ERROR = { error: 'Dit ligt in een verboden gebied. Kies een plek erbuiten.' };
 
 app.post('/api/admin/point', adminAuth, (req, res) => {
   const b = req.body;
@@ -607,7 +639,7 @@ app.post('/api/admin/routegen/preview', express.json({ limit: '25mb' }), adminAu
   const start = latlng(req.body.start), end = latlng(req.body.end);
   if (!start || !end) return res.status(400).json({ error: 'Kies een start en een finish.' });
   try {
-    const via = (Array.isArray(req.body.via) ? req.body.via : []).map(latlng).filter(Boolean).slice(0, 12);
+    const via = (Array.isArray(req.body.via) ? req.body.via : []).map(v => { const p = latlng(v); return p && { ...p, free: !!v.free }; }).filter(Boolean).slice(0, 40);
     const out = await routegen.preview(req.d, start, end, req.body.osm, via);
     if (out.error) return res.status(400).json(out);
     res.json(out);
@@ -617,6 +649,25 @@ app.post('/api/admin/routegen/preview', express.json({ limit: '25mb' }), adminAu
     res.status(502).json({
       error: 'De kaartgegevens van OpenStreetMap zijn nu niet bereikbaar. Probeer het over een minuut opnieuw, of teken de route zelf.',
       overpass: { query: routegen.queryFor(req.d, start, end), urls: routegen.OVERPASS },
+    });
+  }
+});
+
+// Hele tocht van een bepaalde duur vanaf de start (rondje, of naar de finish met een omweg)
+app.post('/api/admin/routegen/tour', express.json({ limit: '25mb' }), adminAuth, async (req, res) => {
+  const start = latlng(req.body.start), end = latlng(req.body.end);
+  if (!start) return res.status(400).json({ error: 'Kies eerst een start.' });
+  const minutes = Math.min(Math.max(num(req.body.minutes, 120), 30), 300);
+  try {
+    const out = await routegen.tour(req.d, start, end, minutes, req.body.osm);
+    if (out.error) return res.status(400).json(out);
+    res.json(out);
+  } catch (e) {
+    if (e.user) return res.status(400).json({ error: e.user });
+    console.error('Tocht maken mislukt:', e.message);
+    res.status(502).json({
+      error: 'De kaartgegevens van OpenStreetMap zijn nu niet bereikbaar. Probeer het over een minuut opnieuw.',
+      overpass: { query: routegen.tourQuery(req.d, start, end, minutes), urls: routegen.OVERPASS },
     });
   }
 });
@@ -632,8 +683,20 @@ app.post('/api/admin/routegen/apply', adminAuth, (req, res) => {
     id: game.id('p'), name: clean(p.name, 80), lat: p.lat, lng: p.lng, radius: req.d.settings.radius, type: 'checkin',
     intro: p.intro || '', question: '', answers: '', options: [], correct: 0, hint: '', points: 50, letter: '', kompas: false, ...extra,
   });
-  const mid = points.filter(p => !game.inZone(req.d, p.lat, p.lng)).map(p => mk(p));
-  if (req.body.replace) {
+  let mid = points.filter(p => !game.inZone(req.d, p.lat, p.lng)).map(p => mk(p));
+  if (req.body.fill) {
+    // Opdrachten alvast invullen, passend bij de plek, met af en toe een foto-opdracht
+    const filled = tasks.fillTasks(points.filter(p => !game.inZone(req.d, p.lat, p.lng)), { photoEvery: Math.max(0, Math.floor(num(req.body.photoEvery, 3))) });
+    mid = filled.map(p => mk(p, { type: p.type, question: p.question, answers: p.answers, hint: p.hint, options: p.options, correct: p.correct, points: p.points }));
+    if (!req.d.settings.codeword) req.d.settings.codeword = tasks.wordFor(mid.length);
+    const word = req.d.settings.codeword;
+    // Letters van het codewoord verdelen over de punten
+    for (let i = 0; i < word.length && i < mid.length; i++) mid[Math.floor(i * mid.length / word.length)].letter = word[i];
+  }
+  if (req.body.replaceMid && !req.body.replace && req.d.points.length >= 2) {
+    const first = req.d.points[0], last = req.d.points[req.d.points.length - 1];
+    req.d.points = req.d.settings.lastIsFinish ? [first, ...mid, last] : [first, ...mid];
+  } else if (req.body.replace) {
     const [sLat, sLng] = line[0], [eLat, eLng] = line[line.length - 1];
     req.d.points = [
       mk({ name: 'Start', lat: sLat, lng: sLng, intro: 'Welkom bij de dropping! Check hier in om te beginnen.' }),
@@ -647,6 +710,7 @@ app.post('/api/admin/routegen/apply', adminAuth, (req, res) => {
   }
   req.d.paths.push({ id: game.id('r'), name: `Automatische route ${side} (${(total / 1000).toFixed(1).replace('.', ',')} km)`, line });
   changed(req.d);
+  if (req.body.fill) logAct(req.d.org, `${req.d.settings.title}: tocht gemaakt (${(total / 1000).toFixed(1)} km, ${mid.length} punten)`);
   res.json({ ok: true, added: mid.length, poi: points.filter(p => p.poi).length, total });
 });
 

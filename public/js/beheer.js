@@ -319,7 +319,7 @@
   }
 
   // ---- automatische route ----
-  const gen = { start: null, end: null, options: null, chosen: 0, count: 6, replace: false, busy: false, via: [], free: false, editPath: null, replacePaths: true };
+  const gen = { start: null, end: null, options: null, chosen: 0, count: 6, replace: false, busy: false, via: [], free: false, editPath: null, replacePaths: true, drawFree: false, minutes: 120, loop: true, fill: true, photoEvery: 3, replaceMid: true, tour: null };
   const GEN_COLORS = ['#4dd2ff', '#3ee08f'];
 
   function drawGen() {
@@ -344,10 +344,18 @@
     // Blauwe bolletjes: punten waar de route langs moet. Slepen = verplaatsen, tikken = weghalen.
     gen.via.forEach((v, i) => {
       const m = L.marker([v.lat, v.lng], { draggable: true, zIndexOffset: 2500,
-        icon: L.divIcon({ className: '', html: '<div class="via-dot"></div>', iconSize: [22, 22], iconAnchor: [11, 11] }) }).addTo(layers.gen);
-      m.bindTooltip('Sleep om de route te verleggen · tik om weg te halen');
-      m.on('dragend', () => { const ll = m.getLatLng(); const old = gen.via.slice(); gen.via[i] = { lat: ll.lat, lng: ll.lng }; reroute(old); });
-      m.on('click', () => { const old = gen.via.slice(); gen.via.splice(i, 1); reroute(old); });
+        icon: L.divIcon({ className: '', html: `<div class="via-dot ${v.free && !gen.free ? 'free' : ''}"></div>`, iconSize: [22, 22], iconAnchor: [11, 11] }) }).addTo(layers.gen);
+      m.bindTooltip(v.free && !gen.free ? 'Vrij getekend stuk (recht, zonder pad) · tik voor opties' : 'Sleep om de route te verleggen · tik voor opties');
+      m.on('dragend', () => { const ll = m.getLatLng(); const old = gen.via.slice(); gen.via[i] = { ...v, lat: ll.lat, lng: ll.lng }; reroute(old); });
+      m.bindPopup(`<div class="stack" style="gap:6px;min-width:190px">
+        ${gen.free ? '' : `<button class="btn small" data-vfree>${v.free ? '🛤️ Stuk hiernaartoe over paden' : '📏 Stuk hiernaartoe vrij (recht, bijv. over het strand)'}</button>`}
+        <button class="btn danger small" data-vdel>🗑️ Bolletje weghalen</button></div>`);
+      m.on('popupopen', e => {
+        const el = e.popup.getElement();
+        const f = el.querySelector('[data-vfree]');
+        if (f) f.onclick = () => { map.closePopup(); const old = gen.via.slice(); gen.via[i] = { ...v, free: !v.free }; reroute(old); };
+        el.querySelector('[data-vdel]').onclick = () => { map.closePopup(); const old = gen.via.slice(); gen.via.splice(i, 1); reroute(old); };
+      });
     });
     // Witte bolletjes op de lijn: sleep er een weg om de route daarlangs te laten lopen.
     const ghosts = [];
@@ -367,7 +375,7 @@
         icon: L.divIcon({ className: '', html: '<div class="ghost-dot"></div>', iconSize: [18, 18], iconAnchor: [9, 9] }) }).addTo(layers.gen);
       m.bindTooltip('Sleep mij om de route te verleggen');
       m.on('dragend', () => {
-        const ll = m.getLatLng(), nv = { lat: ll.lat, lng: ll.lng }, old = gen.via.slice();
+        const ll = m.getLatLng(), nv = { lat: ll.lat, lng: ll.lng, free: !!gen.drawFree }, old = gen.via.slice();
         if (gen.free) gen.via.splice(g.idx, 0, nv);
         else {
           const list = gen.via.map(v => ({ v, at: along(o.line, v).at })).concat([{ v: nv, at: g.at }]);
@@ -436,6 +444,56 @@
     }
   }
 
+  // ---- hele tocht van een bepaalde duur ----
+  function tourCard() {
+    const km = m => { const count = Math.min(16, Math.max(4, Math.round(m / 12))); return { count, km: Math.max(1.5, (m - count * 5) / 60 * 4.5) }; };
+    const est = km(gen.minutes);
+    const hasFinish = gen.end && gen.start && App.distance(gen.start, gen.end) > 300;
+    return `<div class="section stack">
+      <h3>🧭 Hele tocht maken</h3>
+      <div class="muted" style="font-size:.85em">Maakt vanaf de start een tocht over paden langs leuke plekken (strand, haven, uitkijkpunten, monumenten), buiten het verboden gebied, met de opdrachten alvast ingevuld.</div>
+      <div class="grid2">
+        <div><label>Duur</label><select id="tMin">${[60, 90, 120, 150, 180, 210, 240].map(m => `<option value="${m}" ${m === gen.minutes ? 'selected' : ''}>${m >= 60 ? (m / 60).toString().replace('.', ',') + ' uur' : m + ' min'}</option>`).join('')}</select></div>
+        <div><label>Foto-opdracht</label><select id="tPhoto">${[[0, 'nooit'], [2, 'om de 2 punten'], [3, 'om de 3 punten'], [4, 'om de 4 punten']].map(([v, t]) => `<option value="${v}" ${v === gen.photoEvery ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+      </div>
+      ${hasFinish ? `<label style="display:flex;gap:8px;align-items:center;color:var(--text);font-size:.85em"><input type="checkbox" id="tLoop" ${gen.loop ? 'checked' : ''}> Rondje terug naar de start (uit: met een omweg naar de finish)</label>` : ''}
+      <p class="hint">≈ ${est.km.toFixed(1).replace('.', ',')} km lopen en ${est.count} punten met opdrachten (±5 min per punt). Opdrachten voor de Wilde Vaart: 17 jaar, 's avonds, één groep, met af en toe een foto-opdracht.</p>
+      <button class="btn" id="tGo" ${gen.start && !gen.busy ? '' : 'disabled'}>${gen.busy ? '⏳ Tocht bedenken… (kan 30 sec duren)' : '🪄 Maak tocht'}</button>
+      ${gen.start ? '' : '<p class="muted" style="font-size:.8em;margin:0">Kies eerst de start bij stap 1.</p>'}
+    </div>`;
+  }
+
+  async function tourRoute(body) {
+    try { return await api('/api/admin/routegen/tour', body); }
+    catch (e) {
+      if (!(e.data && e.data.overpass)) throw e;
+      App.toast('Server kan niet bij de kaart, ik haal de paden zelf op…');
+      const osm = await browserOverpass(e.data.overpass);
+      return await api('/api/admin/routegen/tour', { ...body, osm });
+    }
+  }
+
+  function bindTour() {
+    if (!$('tGo')) return;
+    $('tMin').onchange = e => { gen.minutes = Number(e.target.value); renderTab(); };
+    $('tPhoto').onchange = e => { gen.photoEvery = Number(e.target.value); };
+    if ($('tLoop')) $('tLoop').onchange = e => { gen.loop = e.target.checked; };
+    $('tGo').onclick = async () => {
+      const hasFinish = gen.end && App.distance(gen.start, gen.end) > 300;
+      const loop = !hasFinish || gen.loop;
+      gen.busy = true; renderTab();
+      try {
+        const r = await tourRoute({ start: gen.start, end: loop ? null : gen.end, minutes: gen.minutes });
+        if (loop) gen.end = { ...gen.start };
+        gen.options = r.options; gen.chosen = 0; gen.via = r.via || []; gen.free = false;
+        gen.count = r.plan.count; gen.fill = true; gen.replaceMid = true; gen.tour = { minutes: r.minutes, loop };
+        map.fitBounds(L.latLngBounds(r.options[0].line).pad(0.1));
+        App.toast(`🧭 Tocht van ${App.fmtDist(r.options[0].length)}, ongeveer ${Math.round(r.minutes / 6) / 10} uur. Sleep de bolletjes om hem aan te passen.`, 'good');
+      } catch (e) { App.toast(e.message, 'bad'); }
+      gen.busy = false; renderTab(); drawGen();
+    };
+  }
+
   // Een opgeslagen route aanpassen door te slepen
   function editPath(r) {
     const line = r.line;
@@ -461,10 +519,14 @@
       <div class="row"${hide}><div class="grow" style="font-size:.9em">🏁 Finish: <span class="muted">${p(gen.end)}</span></div><button class="btn ghost small" id="pickEnd">Kies op kaart</button></div>
       ${gen.editPath ? '' : `<button class="btn" id="genPreview" ${gen.start && gen.end && !gen.busy ? '' : 'disabled'}>${gen.busy ? '⏳ Paden ophalen… (kan 30 sec duren)' : gen.options ? '🔄 Opnieuw berekenen' : '🔍 Bereken routes'}</button>`}
       ${opts ? `<div>${gen.editPath ? `<div class="list-item sel"><b class="grow">✏️ Route aanpassen</b><span>${App.fmtDist(gen.options[0].length)}</span></div>` : opts}</div>
-        <p class="hint">${gen.busy ? '⏳ Route wordt opnieuw berekend…' : 'Sleep een <b>wit bolletje</b> op de lijn naar een andere weg: de route loopt daar dan langs. Tik op een <b>blauw bolletje</b> om het weg te halen. Start en finish kun je ook verslepen.'}</p>
+        <p class="hint">${gen.busy ? '⏳ Route wordt opnieuw berekend…' : 'Sleep een <b>wit bolletje</b> op de lijn naar een andere weg: de route loopt daar dan langs. Tik op een <b>blauw bolletje</b> om het weg te halen of om het stuk ernaartoe vrij te tekenen (oranje = recht, van de weg af). Start en finish kun je ook verslepen.'}</p>
         <label style="display:flex;gap:8px;align-items:center;color:var(--text);font-size:.85em"><input type="checkbox" id="genFree" ${gen.free ? '' : 'checked'}> Route over echte paden laten lopen ${gen.free ? '<span class="muted">(uit: rechte lijnen tussen de bolletjes)</span>' : ''}</label>
+        ${gen.free ? '' : `<label style="display:flex;gap:8px;align-items:center;color:var(--text);font-size:.85em"><input type="checkbox" id="genDrawFree" ${gen.drawFree ? 'checked' : ''}> 📏 Vrij tekenen: gesleepte bolletjes maken een recht stuk, van de weg af (strand, veld)</label>`}
         ${gen.editPath ? '' : `<div class="grid2"><div><label>Punten onderweg</label><input id="genCount" type="number" min="0" max="20" value="${gen.count}"></div>
-        <label style="display:flex;gap:8px;align-items:center;color:var(--text);font-size:.85em"><input type="checkbox" id="genReplace" ${gen.replace ? 'checked' : ''}> Huidige punten vervangen</label></div>
+        <label style="display:flex;gap:8px;align-items:center;color:var(--text);font-size:.85em"><input type="checkbox" id="genReplace" ${gen.replace ? 'checked' : ''}> Alle punten vervangen (ook start en finish)</label></div>
+        <label style="display:flex;gap:8px;align-items:center;color:var(--text);font-size:.85em"><input type="checkbox" id="genFill" ${gen.fill ? 'checked' : ''}> Opdrachten alvast invullen, passend bij de plek (Wilde Vaart, 17 jaar, 's avonds)</label>
+        ${state.points.length >= 2 ? `<label style="display:flex;gap:8px;align-items:center;color:var(--text);font-size:.85em"><input type="checkbox" id="genReplaceMid" ${gen.replaceMid ? 'checked' : ''}> Huidige tussenpunten vervangen (start en finish blijven)</label>` : ''}
+        ${gen.tour ? `<p class="hint">≈ ${Math.round(gen.options[gen.chosen].length / 4500 * 60 + gen.count * 5)} minuten met ${gen.count} punten.</p>` : ''}
         ${state.paths.length ? `<label style="display:flex;gap:8px;align-items:center;color:var(--text);font-size:.85em"><input type="checkbox" id="genReplacePaths" ${gen.replacePaths ? 'checked' : ''}> Oude route weghalen</label>` : ''}`}
         <div class="row"><button class="btn grow" id="genApply" ${gen.busy ? 'disabled' : ''}>${gen.editPath ? '💾 Route opslaan' : '✅ Deze route gebruiken'}</button><button class="btn ghost" id="genCancel">Annuleren</button></div>` : ''}
     </div>`;
@@ -479,10 +541,11 @@
         if (!r.ok) throw new Error('status ' + r.status);
         const j = JSON.parse(await r.text());
         if (!Array.isArray(j.elements)) throw new Error('leeg');
-        const keep = ['highway', 'access', 'foot', 'name', 'tourism', 'amenity', 'historic', 'man_made', 'tower', 'leisure'];
+        const keep = ['highway', 'access', 'foot', 'name', 'tourism', 'amenity', 'historic', 'man_made', 'tower', 'leisure', 'natural', 'emergency', 'harbour', 'seamark:type', 'bridge', 'denotation'];
         const tags = t => { if (!t) return undefined; const o = {}; keep.forEach(k => { if (t[k] != null) o[k] = t[k]; }); return o; };
         return { elements: j.elements.map(el => el.type === 'way'
-          ? { type: 'way', nodes: el.nodes, tags: tags(el.tags), geometry: (el.geometry || []).map(g => g && { lat: +g.lat.toFixed(6), lon: +g.lon.toFixed(6) }) }
+          ? (el.center ? { type: 'way', tags: tags(el.tags), center: el.center }
+            : { type: 'way', nodes: el.nodes, tags: tags(el.tags), geometry: (el.geometry || []).map(g => g && { lat: +g.lat.toFixed(6), lon: +g.lon.toFixed(6) }) })
           : { type: el.type, lat: el.lat, lon: el.lon, tags: tags(el.tags) }) };
       } catch (err) { last = err; }
     }
@@ -493,7 +556,7 @@
     $('pickStart').onclick = () => setMode('pickStart', 'Tik op de kaart waar de teams gedropt worden');
     $('pickEnd').onclick = () => setMode('pickEnd', 'Tik op de kaart waar de finish is');
     if ($('genPreview')) $('genPreview').onclick = async () => {
-      gen.busy = true; gen.via = []; gen.free = false; renderTab();
+      gen.busy = true; gen.via = []; gen.free = false; gen.tour = null; gen.replaceMid = false; renderTab();
       try {
         const r = await previewRoute([]);
         gen.options = r.options; gen.chosen = 0;
@@ -512,7 +575,10 @@
       if (gen.free) { gen.via = simplify(o.line, 15).slice(1, -1).slice(0, 60).map(c => ({ lat: c[0], lng: c[1] })); reroute(); }
       else { gen.via = []; reroute(); }
     };
-    if ($('genCancel')) $('genCancel').onclick = () => { gen.options = null; gen.via = []; gen.editPath = null; gen.free = false; renderTab(); drawGen(); };
+    if ($('genFill')) $('genFill').onchange = e => { gen.fill = e.target.checked; };
+    if ($('genReplaceMid')) $('genReplaceMid').onchange = e => { gen.replaceMid = e.target.checked; };
+    if ($('genDrawFree')) $('genDrawFree').onchange = e => { gen.drawFree = e.target.checked; };
+    if ($('genCancel')) $('genCancel').onclick = () => { gen.tour = null; gen.options = null; gen.via = []; gen.editPath = null; gen.free = false; renderTab(); drawGen(); };
     if ($('genApply')) $('genApply').onclick = async () => {
       const o = gen.options[gen.chosen];
       if (lineCrossesZone(o.line) && !confirm('Deze route gaat door een verboden gebied. Toch opslaan?')) return;
@@ -524,13 +590,15 @@
         } else {
           if (gen.replace && !confirm('Alle huidige punten (met hun vragen) worden vervangen. Doorgaan?')) return;
           const old = gen.replacePaths ? state.paths.map(p => p.id) : [];
-          const r = await api('/api/admin/routegen/apply', { line: o.line, side: o.side, count: Number($('genCount').value), replace: gen.replace });
+          const r = await api('/api/admin/routegen/apply', { line: o.line, side: o.side, count: Number($('genCount').value), replace: gen.replace,
+            replaceMid: gen.replaceMid && !gen.replace, fill: gen.fill, photoEvery: gen.photoEvery });
           for (const id of old) await api('/api/admin/path/' + id, null, 'DELETE');
           // Start of finish versleept? Dan verhuizen de start- en finishpunten mee.
           const first = state.points[0], fin = finishPoint(), a = o.line[0], z = o.line[o.line.length - 1];
           if (!gen.replace && first && App.distance(first, { lat: a[0], lng: a[1] }) > 5) await api('/api/admin/point', { ...first, lat: a[0], lng: a[1] });
           if (!gen.replace && fin && App.distance(fin, { lat: z[0], lng: z[1] }) > 5) await api('/api/admin/point', { ...fin, lat: z[0], lng: z[1] });
-          App.toast(r.added ? `✅ Route opgeslagen, ${r.added} punten toegevoegd.` : '✅ Route opgeslagen', 'good');
+          App.toast(r.added ? `✅ Route opgeslagen, ${r.added} punten${gen.fill ? ' met opdrachten' : ''} toegevoegd. Bekijk ze bij stap 3.` : '✅ Route opgeslagen', 'good');
+          gen.tour = null;
         }
         gen.options = null; gen.via = []; gen.editPath = null; gen.free = false; layers.gen.clearLayers(); renderTab(); drawGen();
       } catch (e) { App.toast(e.message, 'bad'); }
@@ -782,7 +850,34 @@
   function renderZones(el = $('tab')) {
     el.innerHTML = `<p class="muted" style="font-size:.85em;margin:0">Teams krijgen een rode waarschuwing en trilling als ze in een verboden zone lopen, bijvoorbeeld het bos na zonsondergang.</p>
       ${state.zones.map(z => `<div class="list-item" data-zone="${z.id}"><div class="grow"><b>${esc(z.name)}</b><div class="muted" style="font-size:.8em">${z.polygon.length} hoeken</div></div><button class="btn small" data-edit>✏️ Vorm</button><button class="btn danger small" data-del>✕</button></div>`).join('')}
-      <button class="btn block" id="addZone">✏️ Zone tekenen</button>`;
+      <button class="btn block" id="addZone">✏️ Zone tekenen</button>
+      <div class="row" style="margin-top:8px"><input id="areaQ" placeholder="Of zoek een gebied, bijv. Centrum, Den Haag" enterkeyhint="search"><button class="btn ghost small" id="areaGo">🔍</button></div>
+      <div id="areaRes"></div>`;
+    const areaSearch = async () => {
+      const q = $('areaQ').value.trim(), box = $('areaRes');
+      if (q.length < 2) return;
+      box.innerHTML = '<p class="muted" style="font-size:.85em">Zoeken…</p>';
+      try {
+        const res = await api('/api/admin/gebied?q=' + encodeURIComponent(q));
+        box.innerHTML = res.length ? res.map((r, i) => `<div class="list-item" data-area="${i}"><div class="grow" style="font-size:.85em"><b>${esc(r.name.split(',').slice(0, 2).join(','))}</b><div class="muted">${esc(r.name.split(',').slice(2, 4).join(','))} · ${r.polygon.length} hoeken</div></div><button class="btn small">⛔ Verbieden</button></div>`).join('')
+          : '<p class="muted" style="font-size:.85em">Geen gebied met een omtrek gevonden. Probeer een wijk, park of plaatsnaam, of teken de zone zelf.</p>';
+        box.querySelectorAll('[data-area]').forEach(li => {
+          const r = res[li.dataset.area];
+          const show = () => { layers.draft.clearLayers(); L.polygon(r.polygon, { color: '#ffc44d', weight: 3, fillOpacity: 0.2 }).addTo(layers.draft); map.fitBounds(r.polygon, { padding: [30, 30] }); };
+          li.onclick = e => { if (!e.target.closest('button')) show(); };
+          li.querySelector('button').onclick = async () => {
+            show();
+            const name = prompt('Naam van het verboden gebied', r.name.split(',')[0] + ' (verboden)');
+            if (name === null) return layers.draft.clearLayers();
+            try { await api('/api/admin/zone', { name, polygon: r.polygon }); App.toast('⛔ Verboden gebied toegevoegd', 'good'); }
+            catch (err) { App.toast(err.message, 'bad'); }
+            layers.draft.clearLayers();
+          };
+        });
+      } catch (e) { box.innerHTML = `<p class="muted">${esc(e.message)}</p>`; }
+    };
+    $('areaGo').onclick = areaSearch;
+    $('areaQ').onkeydown = e => { if (e.key === 'Enter') areaSearch(); };
     el.querySelectorAll('[data-zone]').forEach(li => {
       li.querySelector('[data-del]').onclick = async () => { if (confirm('Zone verwijderen?')) await api('/api/admin/zone/' + li.dataset.zone, null, 'DELETE'); };
       li.querySelector('[data-edit]').onclick = () => editZoneShape(state.zones.find(z => z.id === li.dataset.zone));
@@ -969,12 +1064,14 @@
     if (!gen.end && fp) gen.end = { lat: fp.lat, lng: fp.lng };
     el.innerHTML = hint('Leg de route vast waarover de teams lopen. Automatisch over echte paden, of zelf tekenen langs de weg. Teken eerst een verboden gebied (zoals het bos), dan loopt de automatische route eromheen.') +
       `<details class="section" ${state.zones.length ? '' : 'open'}><summary>⛔ Verboden gebied <span class="muted">(${state.zones.length})</span></summary><div id="zoneBox" class="stack"></div></details>` +
+      (gen.options ? '' : tourCard()) +
       genCard(true).replace('Route automatisch maken', 'Automatisch over paden') + `
       ${state.paths.map(r => `<div class="list-item" data-path="${r.id}"><div class="grow"><b>${esc(r.name)}</b>
         <div class="muted" style="font-size:.8em">${App.fmtDist(lineLength(r.line))}${lineCrossesZone(r.line) ? ' · <span style="color:var(--bad)">⚠️ door verboden gebied</span>' : ' · ✅ buiten het bos'}</div></div>
         <button class="btn ghost small" data-editpath>✏️ Verslepen</button><button class="btn danger small" data-delpath>✕</button></div>`).join('')}
       <button class="btn ghost block" id="drawPath">✏️ Zelf een route tekenen</button>`;
     bindGen();
+    bindTour();
     renderZones($('zoneBox'));
     el.querySelectorAll('[data-path]').forEach(li => {
       li.querySelector('[data-delpath]').onclick = async () => { if (confirm('Route verwijderen?')) await api('/api/admin/path/' + li.dataset.path, null, 'DELETE'); };
@@ -998,7 +1095,7 @@
       $('pathCancel').onclick = e => { e.stopPropagation(); draft = []; drawDraft(); setMode(null); };
     };
     // In het stappenplan alleen de route, punten zet je in de volgende stap zelf
-    if ($('genCount')) { $('genCount').value = 0; $('genCount').min = 0; gen.count = 0; }
+    if ($('genCount') && !gen.tour) { $('genCount').value = 0; $('genCount').min = 0; gen.count = 0; }
   }
 
   // Stap 3: punten op of naast de route
