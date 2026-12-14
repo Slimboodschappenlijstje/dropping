@@ -4,7 +4,7 @@
   "description": "Dropping-app voor het familieweekend",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node --max-old-space-size=400 server.js"
   },
   "license": "ISC",
   "dependencies": {

@@ -463,7 +463,8 @@ app.post('/api/admin/routegen/preview', express.json({ limit: '25mb' }), adminAu
   const start = latlng(req.body.start), end = latlng(req.body.end);
   if (!start || !end) return res.status(400).json({ error: 'Kies een start en een finish.' });
   try {
-    const out = await routegen.preview(req.d, start, end, req.body.osm);
+    const via = (Array.isArray(req.body.via) ? req.body.via : []).map(latlng).filter(Boolean).slice(0, 12);
+    const out = await routegen.preview(req.d, start, end, req.body.osm, via);
     if (out.error) return res.status(400).json(out);
     res.json(out);
   } catch (e) {

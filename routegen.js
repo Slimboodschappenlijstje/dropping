@@ -28,14 +28,29 @@ const POI_KINDS = [
 
 let cache = null; // { key, graph, pois }
 
+// Het gebied rond start en finish. Verboden zones tellen alleen mee als ze in de buurt liggen,
+// anders wordt het gebied (en de hoeveelheid kaartgegevens) onnodig groot.
 function bboxFor(state, start, end) {
-  const pts = [start, end, ...state.zones.flatMap(z => z.polygon.map(c => ({ lat: c[0], lng: c[1] })))];
-  const pad = 0.015; // ongeveer 1,5 km
-  return {
+  const pad = 0.012; // ongeveer 1,3 km
+  const core = {
+    s: Math.min(start.lat, end.lat) - pad, n: Math.max(start.lat, end.lat) + pad,
+    w: Math.min(start.lng, end.lng) - pad * 1.6, e: Math.max(start.lng, end.lng) + pad * 1.6,
+  };
+  const pts = [start, end];
+  for (const z of state.zones) {
+    const zp = z.polygon.map(c => ({ lat: c[0], lng: c[1] }));
+    const near = zp.some(p => p.lat > core.s && p.lat < core.n && p.lng > core.w && p.lng < core.e);
+    if (near) pts.push(...zp);
+  }
+  const b = {
     s: Math.min(...pts.map(p => p.lat)) - pad, n: Math.max(...pts.map(p => p.lat)) + pad,
     w: Math.min(...pts.map(p => p.lng)) - pad * 1.6, e: Math.max(...pts.map(p => p.lng)) + pad * 1.6,
   };
+  b.km = { h: (b.n - b.s) * 111, w: (b.e - b.w) * 111 * Math.cos(start.lat * Math.PI / 180) };
+  return b;
 }
+const MAX_KM = 7;
+const tooBig = b => b.km.h > MAX_KM || b.km.w > MAX_KM;
 
 function overpassQuery(b) {
   const box = `${b.s},${b.w},${b.n},${b.e}`;
@@ -64,10 +79,12 @@ async function fetchOverpass(b) {
         body: 'data=' + encodeURIComponent(q),
         signal: AbortSignal.timeout(60000),
       });
-      const text = await r.text();
-      if (!r.ok) throw new Error(r.status + ' ' + text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 120));
-      let json;
-      try { json = JSON.parse(text); } catch { throw new Error('geen JSON: ' + text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 160)); }
+      const type = r.headers.get('content-type') || '';
+      if (!r.ok || !type.includes('json')) {
+        const text = (await r.text()).slice(0, 2000);
+        throw new Error(r.status + ' ' + type + ' ' + text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 160));
+      }
+      const json = await r.json();
       if (!Array.isArray(json.elements)) throw new Error('onverwacht antwoord');
       if (json.remark && !json.elements.length) throw new Error('melding: ' + json.remark.slice(0, 160));
       return json;
@@ -179,18 +196,41 @@ function sideOf(line, start, end) {
 }
 
 // osm: kaartgegevens die de browser zelf heeft opgehaald (als de server er niet bij kan).
-async function preview(state, start, end, osm) {
+// via: tussenpunten waar de route langs moet (versleept op de kaart).
+async function preview(state, start, end, osm, via = []) {
   const b = bboxFor(state, start, end);
+  if (tooBig(b)) return { error: `Start en finish liggen te ver uit elkaar (gebied ${b.km.w.toFixed(1).replace('.', ',')} × ${b.km.h.toFixed(1).replace('.', ',')} km). Kies ze dichter bij elkaar, of teken de route zelf.` };
   const key = JSON.stringify([b, state.zones]);
   if (osm && Array.isArray(osm.elements)) cache = { key, ...buildGraph(state, osm) };
   else if (!cache || cache.key !== key) {
-    const data = await fetchOverpass(b);
-    cache = { key, ...buildGraph(state, data) };
+    cache = null; // oude gegevens eerst loslaten, dan past het beter in het geheugen
+    console.log(`Paden ophalen: ${b.km.w.toFixed(1)} x ${b.km.h.toFixed(1)} km`);
+    cache = { key, ...buildGraph(state, await fetchOverpass(b)) };
+    console.log(`Paden geladen: ${cache.nodes.size} knooppunten`);
   }
   const graph = cache;
   const s = nearestNode(graph, start), e = nearestNode(graph, end);
   if (s.id == null || e.id == null) return { error: 'Geen paden gevonden in dit gebied.' };
   if (s.dist > 400 || e.dist > 400) return { error: 'Start of finish ligt te ver van een pad. Zet ze dichter bij een weg.' };
+  if (via.length) {
+    // Eén route langs alle tussenpunten
+    const stops = [s.id];
+    for (const v of via) {
+      const n = nearestNode(graph, v);
+      if (n.id == null || n.dist > 300) return { error: 'Daar ligt geen pad in de buurt. Sleep het punt naar een weg of pad.' };
+      stops.push(n.id);
+    }
+    stops.push(e.id);
+    let ids = [stops[0]];
+    for (let i = 1; i < stops.length; i++) {
+      if (stops[i] === stops[i - 1]) continue;
+      const part = shortest(graph, stops[i - 1], stops[i]);
+      if (!part) return { error: 'Langs dat punt is geen route buiten het verboden gebied.' };
+      ids = ids.concat(part.slice(1));
+    }
+    const line = lineOf(graph, ids);
+    return { ok: true, options: [{ line, length: Math.round(lengthOf(line)), side: sideOf(line, start, end) }], pois: graph.pois.length };
+  }
   const a = shortest(graph, s.id, e.id);
   if (!a) return { error: 'Geen route gevonden buiten het verboden gebied.' };
   // Tweede route: maak de paden van de eerste route duur, zodat de andere kant van het bos gekozen wordt.

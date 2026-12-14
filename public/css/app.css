@@ -296,3 +296,5 @@ details.team-row[open] { border-color: var(--accent); }
 .mini-actions button:hover { background: rgba(255, 255, 255, .06); color: var(--text); }
 .mini-actions button.bad { flex: none; width: 38px; color: var(--bad); }
 .sub-h { font-weight: 700; font-size: .9em; }
+.via-dot { width: 22px; height: 22px; border-radius: 50%; background: #4dd2ff; border: 3px solid #fff; box-shadow: 0 2px 8px rgba(0,0,0,.5); cursor: grab; }
+.ghost-dot { width: 18px; height: 18px; border-radius: 50%; background: rgba(255,255,255,.9); border: 3px solid #4dd2ff; box-shadow: 0 1px 5px rgba(0,0,0,.45); cursor: grab; }
