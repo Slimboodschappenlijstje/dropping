@@ -625,6 +625,8 @@ app.post('/api/admin/path', adminAuth, (req, res) => {
     .map(c => [num(c[0], null), num(c[1], null)]).filter(c => c[0] !== null && c[1] !== null);
   if (line.length < 2) return res.status(400).json({ error: 'Een route heeft minstens 2 punten nodig.' });
   const path_ = { id: b.id && req.d.paths.some(p => p.id === b.id) ? b.id : game.id('r'), name: clean(b.name, 80) || 'Looproute', line };
+  const via = viaList(b.via);
+  if (via.length) path_.via = via;
   const i = req.d.paths.findIndex(p => p.id === path_.id);
   if (i >= 0) req.d.paths[i] = path_; else req.d.paths.push(path_);
   changed(req.d);
@@ -641,11 +643,13 @@ app.delete('/api/admin/path/:id', adminAuth, (req, res) => {
 
 const latlng = p => (p && Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lng)) ? { lat: Number(p.lat), lng: Number(p.lng) } : null);
 
+const viaList = list => (Array.isArray(list) ? list : []).map(v => { const p = latlng(v); return p && { ...p, free: !!v.free }; }).filter(Boolean).slice(0, 40);
+
 app.post('/api/admin/routegen/preview', express.json({ limit: '25mb' }), adminAuth, async (req, res) => {
   const start = latlng(req.body.start), end = latlng(req.body.end);
   if (!start || !end) return res.status(400).json({ error: 'Kies een start en een finish.' });
+  const via = viaList(req.body.via);
   try {
-    const via = (Array.isArray(req.body.via) ? req.body.via : []).map(v => { const p = latlng(v); return p && { ...p, free: !!v.free }; }).filter(Boolean).slice(0, 40);
     const out = await routegen.preview(req.d, start, end, req.body.osm, via);
     if (out.error) return res.status(400).json(out);
     res.json(out);
@@ -654,7 +658,7 @@ app.post('/api/admin/routegen/preview', express.json({ limit: '25mb' }), adminAu
     // De browser kan het daarna zelf proberen: geef de vraag en de servers mee.
     res.status(502).json({
       error: 'De kaartgegevens van OpenStreetMap zijn nu niet bereikbaar. Probeer het over een minuut opnieuw, of teken de route zelf.',
-      overpass: { query: routegen.queryFor(req.d, start, end), urls: routegen.OVERPASS },
+      overpass: { query: routegen.queryFor(req.d, start, end, via), urls: routegen.OVERPASS },
     });
   }
 });
@@ -717,7 +721,8 @@ function applyRoute(d, body) {
   } else {
     d.points.push(...mid);
   }
-  d.paths.push({ id: game.id('r'), name: `Automatische route ${side} (${(total / 1000).toFixed(1).replace('.', ',')} km)`, line });
+  const via = viaList(body.via);
+  d.paths.push({ id: game.id('r'), name: `Automatische route ${side} (${(total / 1000).toFixed(1).replace('.', ',')} km)`, line, ...(via.length ? { via } : {}) });
   changed(d);
   if (body.fill) logAct(d.org, `${d.settings.title}: tocht gemaakt (${(total / 1000).toFixed(1)} km, ${mid.length} punten)`);
   return { ok: true, added: mid.length, poi: points.filter(p => p.poi).length, total };
@@ -1040,7 +1045,7 @@ async function autoWildeVaart(tries = 0) {
     d.backup = { at: Date.now(), reason: 'voor de automatische tocht', points: JSON.parse(JSON.stringify(d.points)), paths: JSON.parse(JSON.stringify(d.paths)) };
     d.paths = [];
     const o = r.options[0];
-    const out = applyRoute(d, { line: o.line, side: o.side, count: r.plan.count, replaceMid: true, fill: true, photoEvery: 3 });
+    const out = applyRoute(d, { line: o.line, via: r.via, side: o.side, count: r.plan.count, replaceMid: true, fill: true, photoEvery: 3 });
     if (out.error) throw new Error(out.error);
     db.autoDone[AUTO_TOUR] = { at: Date.now(), dropping: d.id, km: out.total / 1000, minutes: r.minutes, points: out.added };
     changed(d);

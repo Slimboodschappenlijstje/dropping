@@ -39,21 +39,27 @@ let cache = null; // { key, graph, pois }
 
 // Het gebied rond start en finish. Verboden zones tellen alleen mee als ze in de buurt liggen,
 // anders wordt het gebied (en de hoeveelheid kaartgegevens) onnodig groot.
-function bboxFor(state, start, end) {
+function bboxFor(state, start, end, via = []) {
   const pad = 0.012; // ongeveer 1,3 km
+  // Ook de tussenpunten moeten erin passen, anders loopt een aangepast rondje vast
+  const stops = [start, end, ...via];
   const core = {
-    s: Math.min(start.lat, end.lat) - pad, n: Math.max(start.lat, end.lat) + pad,
-    w: Math.min(start.lng, end.lng) - pad * 1.6, e: Math.max(start.lng, end.lng) + pad * 1.6,
+    s: Math.min(...stops.map(p => p.lat)) - pad, n: Math.max(...stops.map(p => p.lat)) + pad,
+    w: Math.min(...stops.map(p => p.lng)) - pad * 1.6, e: Math.max(...stops.map(p => p.lng)) + pad * 1.6,
   };
-  const pts = [start, end];
+  const pts = stops.slice();
   for (const z of state.zones) {
     const zp = z.polygon.map(c => ({ lat: c[0], lng: c[1] }));
-    const near = zp.some(p => p.lat > core.s && p.lat < core.n && p.lng > core.w && p.lng < core.e);
-    if (near) pts.push(...zp);
+    // Alleen het stuk van de zone dicht bij de route telt mee (om eromheen te kunnen lopen).
+    // Een grote zone zoals een heel stadscentrum maakt het gebied anders veel te groot.
+    const ext = core;
+    pts.push(...zp.filter(p => p.lat > ext.s && p.lat < ext.n && p.lng > ext.w && p.lng < ext.e));
   }
+  // Met tussenpunten ligt de vorm al vast: dan is een kleinere rand genoeg
+  const p2 = via.length ? pad * 0.6 : pad;
   const b = {
-    s: Math.min(...pts.map(p => p.lat)) - pad, n: Math.max(...pts.map(p => p.lat)) + pad,
-    w: Math.min(...pts.map(p => p.lng)) - pad * 1.6, e: Math.max(...pts.map(p => p.lng)) + pad * 1.6,
+    s: Math.min(...pts.map(p => p.lat)) - p2, n: Math.max(...pts.map(p => p.lat)) + p2,
+    w: Math.min(...pts.map(p => p.lng)) - p2 * 1.6, e: Math.max(...pts.map(p => p.lng)) + p2 * 1.6,
   };
   b.km = { h: (b.n - b.s) * 111, w: (b.e - b.w) * 111 * Math.cos(start.lat * Math.PI / 180) };
   return b;
@@ -245,8 +251,8 @@ function sideOf(line, start, end) {
 // osm: kaartgegevens die de browser zelf heeft opgehaald (als de server er niet bij kan).
 // via: tussenpunten waar de route langs moet (versleept op de kaart).
 async function preview(state, start, end, osm, via = []) {
-  const b = bboxFor(state, start, end);
-  if (tooBig(b)) return { error: `Start en finish liggen te ver uit elkaar (gebied ${b.km.w.toFixed(1).replace('.', ',')} × ${b.km.h.toFixed(1).replace('.', ',')} km). Kies ze dichter bij elkaar, of teken de route zelf.` };
+  const b = bboxFor(state, start, end, via);
+  if (tooBig(b)) return { error: `De route beslaat een te groot gebied (gebied ${b.km.w.toFixed(1).replace('.', ',')} × ${b.km.h.toFixed(1).replace('.', ',')} km). Kies ze dichter bij elkaar, of teken de route zelf.` };
   const key = JSON.stringify([b, state.zones]);
   // Gegevens van een eerder opgehaald (groter) gebied hergebruiken als alles erin past, bijvoorbeeld na een hele tocht
   const covers = cache && cache.bbox && cache.zones === JSON.stringify(state.zones)
@@ -467,7 +473,7 @@ async function tour(state, start, end, minutes, osm) {
   };
 }
 
-function queryFor(state, start, end) { return overpassQuery(bboxFor(state, start, end)); }
+function queryFor(state, start, end, via) { return overpassQuery(bboxFor(state, start, end, via)); }
 
 function tourQuery(state, start, end, minutes) {
   const L = tourPlan(minutes).walkKm * 1000;

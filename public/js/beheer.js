@@ -364,9 +364,9 @@
       for (let i = 1; i < pts.length; i++) ghosts.push({ ll: { lat: (pts[i - 1].lat + pts[i].lat) / 2, lng: (pts[i - 1].lng + pts[i].lng) / 2 }, idx: i - 1 });
     } else {
       const total = lineLength(o.line), step = Math.max(120, total / 14);
-      const vias = gen.via.map(v => along(o.line, v).at);
+      const vias = viaPositions(o.line, gen.via);
       for (let at = step; at < total - step / 2; at += step) {
-        if (vias.some(x => Math.abs(x - at) < step / 2)) continue;
+        if (vias.some(x => Math.abs(x - at) < step / 4)) continue;
         ghosts.push({ ll: pointAt(o.line, at), at });
       }
     }
@@ -378,8 +378,9 @@
         const ll = m.getLatLng(), nv = { lat: ll.lat, lng: ll.lng, free: !!gen.drawFree }, old = gen.via.slice();
         if (gen.free) gen.via.splice(g.idx, 0, nv);
         else {
-          const list = gen.via.map(v => ({ v, at: along(o.line, v).at })).concat([{ v: nv, at: g.at }]);
-          gen.via = list.sort((a, b) => a.at - b.at).map(x => x.v);
+          const pos = viaPositions(o.line, gen.via);
+          let k = pos.findIndex(x => x > g.at); if (k < 0) k = gen.via.length;
+          gen.via.splice(k, 0, nv);
         }
         reroute(old);
       });
@@ -499,11 +500,44 @@
     const line = r.line;
     gen.start = { lat: line[0][0], lng: line[0][1] };
     gen.end = { lat: line[line.length - 1][0], lng: line[line.length - 1][1] };
-    gen.editPath = r.id; gen.free = true;
-    gen.via = simplify(line, 12).slice(1, -1).slice(0, 60).map(c => ({ lat: c[0], lng: c[1] }));
-    gen.options = [{ line: [gen.start, ...gen.via, gen.end].map(p => [p.lat, p.lng]), length: Math.round(lineLength(line)), side: '' }]; gen.chosen = 0;
+    gen.editPath = r.id; gen.tour = null;
+    const total = lineLength(line);
+    // Een gemaakte route (of een route met bewaarde tussenpunten) blijft over de paden lopen.
+    // Een zelf getekende route zonder tussenpunten blijft vrij (rechte lijnen).
+    gen.free = !(r.via && r.via.length) && !/^Automatische route/.test(r.name || '');
+    if (r.via && r.via.length) gen.via = r.via.map(v => ({ ...v }));
+    else if (!gen.free) {
+      const step = Math.max(250, total / 12);
+      gen.via = [];
+      for (let at = step; at < total - step / 2; at += step) gen.via.push(pointAt(line, at));
+    } else gen.via = simplify(line, 12).slice(1, -1).slice(0, 40).map(c => ({ lat: c[0], lng: c[1] }));
+    // Eerst precies de opgeslagen lijn laten zien; pas na slepen wordt er opnieuw gerekend
+    gen.options = [{ line: gen.free ? [gen.start, ...gen.via, gen.end].map(p => [p.lat, p.lng]) : line, length: Math.round(total), side: '' }]; gen.chosen = 0;
     map.fitBounds(L.latLngBounds(line).pad(0.15));
     renderTab(); drawGen();
+  }
+
+  // Plaats (in meters langs de lijn) van elk tussenpunt, op volgorde. Bij een rondje dat
+  // twee keer door dezelfde straat gaat, pakt dit steeds de eerstvolgende passage.
+  function viaPositions(line, vias) {
+    const out = []; let from = 0;
+    for (const v of vias) {
+      const k = Math.cos(v.lat * Math.PI / 180);
+      let best = null, cum = 0;
+      for (let i = 1; i < line.length; i++) {
+        const a = { lat: line[i - 1][0], lng: line[i - 1][1] }, b = { lat: line[i][0], lng: line[i][1] };
+        const len = App.distance(a, b), dx = (b.lng - a.lng) * k, dy = b.lat - a.lat;
+        const t = dx || dy ? Math.min(1, Math.max(0, (((v.lng - a.lng) * k) * dx + (v.lat - a.lat) * dy) / (dx * dx + dy * dy))) : 0;
+        const at = cum + len * t;
+        cum += len;
+        if (at < from - 1) continue;
+        const off = App.distance(v, { lat: a.lat + (b.lat - a.lat) * t, lng: a.lng + (b.lng - a.lng) * t });
+        if (!best || off < best.off - 5) best = { at, off };
+      }
+      const at = best ? best.at : from;
+      out.push(at); from = at;
+    }
+    return out;
   }
 
   function genCard(inSteps) {
@@ -573,7 +607,13 @@
       const o = gen.options[gen.chosen];
       gen.free = !e.target.checked;
       if (gen.free) { gen.via = simplify(o.line, 15).slice(1, -1).slice(0, 60).map(c => ({ lat: c[0], lng: c[1] })); reroute(); }
-      else { gen.via = []; reroute(); }
+      else {
+        // Vorm van de getekende route aanhouden: tussenpunten langs de lijn, daartussen over de paden
+        const total = lineLength(o.line), step = Math.max(250, total / 12);
+        gen.via = [];
+        for (let at = step; at < total - step / 2; at += step) gen.via.push(pointAt(o.line, at));
+        reroute();
+      }
     };
     if ($('genFill')) $('genFill').onchange = e => { gen.fill = e.target.checked; };
     if ($('genReplaceMid')) $('genReplaceMid').onchange = e => { gen.replaceMid = e.target.checked; };
@@ -585,12 +625,12 @@
       try {
         if (gen.editPath) {
           const r = state.paths.find(x => x.id === gen.editPath);
-          await api('/api/admin/path', { id: gen.editPath, name: (r && r.name) || 'Route', line: o.line });
+          await api('/api/admin/path', { id: gen.editPath, name: (r && r.name) || 'Route', line: o.line, via: gen.free ? [] : gen.via });
           App.toast('💾 Route opgeslagen', 'good');
         } else {
           if (gen.replace && !confirm('Alle huidige punten (met hun vragen) worden vervangen. Doorgaan?')) return;
           const old = gen.replacePaths ? state.paths.map(p => p.id) : [];
-          const r = await api('/api/admin/routegen/apply', { line: o.line, side: o.side, count: Number($('genCount').value), replace: gen.replace,
+          const r = await api('/api/admin/routegen/apply', { line: o.line, via: gen.free ? [] : gen.via, side: o.side, count: Number($('genCount').value), replace: gen.replace,
             replaceMid: gen.replaceMid && !gen.replace, fill: gen.fill, photoEvery: gen.photoEvery });
           for (const id of old) await api('/api/admin/path/' + id, null, 'DELETE');
           // Start of finish versleept? Dan verhuizen de start- en finishpunten mee.
