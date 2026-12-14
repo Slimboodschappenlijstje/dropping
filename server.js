@@ -364,7 +364,7 @@ app.post('/api/admin/point', adminAuth, (req, res) => {
   const i = req.d.points.findIndex(p => p.id === point.id);
   if (i >= 0) req.d.points[i] = point;
   // Een nieuw punt komt voor de finish, zodat de finish de laatste blijft
-  else if (req.d.settings.lastIsFinish && req.d.points.length) req.d.points.splice(req.d.points.length - 1, 0, point);
+  else if (req.d.settings.lastIsFinish && req.d.points.length >= 2) req.d.points.splice(req.d.points.length - 1, 0, point);
   else req.d.points.push(point);
   changed(req.d);
   res.json(point);
@@ -450,7 +450,7 @@ app.post('/api/admin/routegen/apply', adminAuth, (req, res) => {
   const line = (Array.isArray(req.body.line) ? req.body.line : [])
     .map(c => [num(c[0], null), num(c[1], null)]).filter(c => c[0] !== null && c[1] !== null);
   if (line.length < 2) return res.status(400).json({ error: 'Geen route ontvangen.' });
-  const count = Math.min(Math.max(Math.floor(num(req.body.count, 6)), 1), 20);
+  const count = Math.min(Math.max(Math.floor(num(req.body.count, 6)), 0), 20);
   const side = req.body.side === 'rechtsom' ? 'rechtsom' : 'linksom';
   const { points, total } = routegen.placePoints(req.d, line, count);
   const mk = (p, extra = {}) => ({

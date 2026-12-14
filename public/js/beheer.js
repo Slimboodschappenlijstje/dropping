@@ -6,7 +6,7 @@
 
   const mapReadyFns = [];
   const map_ready = f => (map ? f() : mapReadyFns.push(f));
-  let state = null, tab = 'punten', selected = null, mode = null, draft = [], map, socket;
+  let state = null, tab = 'stappen', selected = null, mode = null, draft = [], map, socket;
   const layers = {};
 
   // Iets veranderd maar nog niet opgeslagen? Dan tekent een update van de server het tabblad niet opnieuw.
@@ -62,6 +62,7 @@
     layers.paths = L.layerGroup().addTo(map);
     layers.gen = L.layerGroup().addTo(map);
     layers.treasures = L.layerGroup().addTo(map);
+    layers.focus = L.layerGroup().addTo(map);
     map.on('click', onMapClick);
     mapReadyFns.forEach(f => f());
     if (state.points.length) map.fitBounds(L.latLngBounds(state.points.map(p => [p.lat, p.lng])).pad(0.2));
@@ -80,10 +81,14 @@
     if (mode === 'point') {
       setMode(null);
       try {
-        const p = await api('/api/admin/point', { lat: e.latlng.lat, lng: e.latlng.lng, name: `Punt ${state.points.length + 1}`, type: 'vraag' });
+        const ll = snapToRoute({ lat: e.latlng.lat, lng: e.latlng.lng });
+        const p = await api('/api/admin/point', { lat: ll.lat, lng: ll.lng, name: `Punt ${state.points.length + 1}`, type: 'vraag' });
         selected = p.id;
-        state.points.push(p);
-        tab = 'punten';
+        // Zelfde plek als op de server: voor de finish (de update van de server kan al binnen zijn)
+        if (!state.points.some(x => x.id === p.id)) {
+          state.points.splice(state.settings.lastIsFinish && state.points.length >= 2 ? state.points.length - 1 : state.points.length, 0, p);
+        }
+        if (tab === 'stappen') step = 2; else tab = 'punten';
         renderTab();
         draw();
       } catch (err) { App.toast(err.message, 'bad'); }
@@ -98,7 +103,7 @@
       gen[mode === 'pickStart' ? 'start' : 'end'] = { lat: e.latlng.lat, lng: e.latlng.lng };
       gen.options = null;
       setMode(null);
-      tab = 'route';
+      if (tab !== 'stappen') tab = 'route';
       renderTab();
       drawGen();
     } else if (mode === 'zone' || mode === 'path') {
@@ -128,7 +133,7 @@
         icon: L.divIcon({ className: '', html: `<div class="pin-marker" style="background:${color}"><span>${finish ? '🏁' : i + 1}</span></div>`, iconSize: [34, 34], iconAnchor: [17, 34] }),
       }).addTo(layers.points);
       m.bindTooltip(esc(p.name));
-      m.on('click', () => { selected = p.id; tab = 'punten'; renderTab(); draw(); });
+      m.on('click', () => { selected = p.id; if (tab === 'stappen') step = 2; else tab = 'punten'; renderTab(); draw(); });
       m.on('dragend', async () => {
         const ll = m.getLatLng();
         try { await api('/api/admin/point', { ...p, lat: ll.lat, lng: ll.lng }); App.toast('Punt verplaatst', 'good'); }
@@ -154,6 +159,7 @@
       });
     }
     drawTeams();
+    drawFocus();
   }
 
   // ---- verboden gebied controleren ----
@@ -250,7 +256,7 @@
   function renderTab() {
     dirty = false;
     document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
-    ({ droppings: renderDroppings, punten: renderPoints, teams: renderTeams, zones: renderZones, route: renderPaths, schatten: renderTreasures, fotos: renderPhotos, live: renderLive, instellingen: renderSettings })[tab]();
+    ({ stappen: renderSteps, droppings: renderDroppings, punten: renderPoints, teams: renderTeams, zones: renderZones, route: renderPaths, schatten: renderTreasures, fotos: renderPhotos, live: renderLive, instellingen: renderSettings })[tab]();
     const pending = state.photos.filter(p => p.status === 'wacht').length;
     document.querySelector('[data-tab=fotos]').textContent = pending ? `📸 Foto's (${pending})` : "📸 Foto's";
   }
@@ -409,8 +415,7 @@
   }
 
   // Verborgen schatten
-  function renderTreasures() {
-    const el = $('tab');
+  function renderTreasures(el = $('tab')) {
     el.innerHTML = `<p class="muted" style="font-size:.85em">Schatten zijn onzichtbaar tot een team er binnen ${state.settings.treasureReveal} m langs loopt. Wie hem als eerste pakt krijgt alle punten, latere teams de helft. In het bos kun je geen schat leggen.</p>
       <div class="card stack" style="padding:14px">
         <b>Automatisch langs de looproute</b>
@@ -509,15 +514,16 @@
     }, i * 600));
   }
 
-  function renderPointForm(p) {
-    const el = $('tab');
+  function renderPointForm(p, el = $('tab')) {
     el.innerHTML = `
       <button class="btn ghost small" id="back">← Alle punten</button>
       <div class="stack" style="margin-top:12px">
+        <div class="muted" style="font-size:.85em">Het stuk route naar dit punt licht op de kaart <b style="color:var(--accent)">blauw</b> op.</div>
         <div><label>Naam</label><input id="f_name" value="${esc(p.name)}"></div>
         <div><label>Soort</label><select id="f_type">${Object.entries(TYPES).map(([k, v]) => `<option value="${k}" ${p.type === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
         <div><label>Aanwijzing bij onthullen (zien ze onderweg)</label><textarea id="f_intro">${esc(p.intro)}</textarea></div>
-        <div data-show="vraag keuze opdracht foto"><label>Vraag of opdracht (zien ze pas bij het punt)</label><textarea id="f_question">${esc(p.question)}</textarea></div>
+        <div data-show="vraag keuze opdracht foto"><label>Vraag of opdracht (zien ze pas bij het punt)</label><textarea id="f_question">${esc(p.question)}</textarea>
+          <button class="btn ghost small" id="idea" style="margin-top:6px">💡 Verzin een opdracht voor mij</button></div>
         <div data-show="vraag"><label>Goede antwoorden, scheiden met | (leeg = elk antwoord goed)</label><input id="f_answers" value="${esc(p.answers)}" placeholder="bijv. 12|twaalf"></div>
         <div data-show="keuze"><label>Antwoordopties (één per regel)</label><textarea id="f_options">${esc((p.options || []).join('\n'))}</textarea></div>
         <div data-show="keuze"><label>Nummer van het goede antwoord (1 = eerste)</label><input id="f_correct" type="number" min="1" value="${(Number(p.correct) || 0) + 1}"></div>
@@ -526,7 +532,10 @@
           <div><label>Punten</label><input id="f_points" type="number" min="0" value="${p.points}"></div>
           <div><label>Straal (m)</label><input id="f_radius" type="number" min="5" value="${p.radius}"></div>
           <div><label>Letter voor codewoord</label><input id="f_letter" maxlength="3" value="${esc(p.letter)}"></div>
-          <div><label>Kompasmodus</label><label style="display:flex;gap:8px;align-items:center;color:var(--text);padding:.7em 0"><input type="checkbox" id="f_kompas" ${p.kompas ? 'checked' : ''}> geen kaart</label></div>
+        </div>
+        <div class="card" style="padding:12px;background:rgba(77,210,255,.06)">
+          <b style="font-size:.9em">🛤️ Dit stuk route (van het vorige punt hiernaartoe)</b>
+          <label style="display:flex;gap:8px;align-items:center;color:var(--text);margin:8px 0 0"><input type="checkbox" id="f_kompas" ${p.kompas ? 'checked' : ''}> 🧭 Alleen kompas: geen lijn of kaart op dit stuk</label>
         </div>
         <div class="muted" style="font-size:.8em">Positie: ${p.lat.toFixed(5)}, ${p.lng.toFixed(5)} · <a href="https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}" target="_blank">open in Google Maps</a></div>
         <div class="row"><button class="btn grow" id="save">Opslaan</button><button class="btn danger" id="del">Verwijderen</button></div>
@@ -534,6 +543,17 @@
     const syncType = () => el.querySelectorAll('[data-show]').forEach(d => { d.style.display = d.dataset.show.split(' ').includes($('f_type').value) ? '' : 'none'; });
     $('f_type').onchange = syncType;
     syncType();
+    // Hulp: vult een passend idee in voor het gekozen soort punt; pas daarna nog aan en sla op
+    $('idea').onclick = () => {
+      if ($('f_type').value === 'checkin') { $('f_type').value = 'vraag'; syncType(); }
+      const idea = pickIdea($('f_type').value);
+      $('f_question').value = idea.question;
+      $('f_hint').value = idea.hint || '';
+      if (idea.answers !== undefined) $('f_answers').value = idea.answers;
+      if (idea.options) { $('f_options').value = idea.options.join('\n'); $('f_correct').value = idea.correct + 1; }
+      dirty = true;
+      App.toast('💡 Idee ingevuld. Pas het gerust aan en druk op Opslaan.', 'good');
+    };
     $('back').onclick = () => { selected = null; renderTab(); draw(); };
     $('save').onclick = async () => {
       const cur = state.points.find(x => x.id === p.id) || p;
@@ -692,6 +712,278 @@
     return [...rot(pts.slice(0, -1)), pts[pts.length - 1]];
   }
 
+  // ---- stappenplan: een dropping maken in vaste volgorde ----
+  const STEPS = [
+    { icon: '🏁', name: 'Start & finish' },
+    { icon: '🛤️', name: 'Route' },
+    { icon: '📍', name: 'Punten' },
+    { icon: '💎', name: 'Schatten' },
+    { icon: '⚙️', name: 'Instellingen' },
+  ];
+  let step = 0;
+  const finishPoint = () => (state.settings.lastIsFinish && state.points.length > 1 ? state.points[state.points.length - 1] : null);
+  const stepDone = i => [
+    () => state.points.length >= 2,
+    () => state.paths.length > 0,
+    () => state.points.length > 2 && state.points.every(p => p.type === 'checkin' || p.question),
+    () => state.treasures.length > 0,
+    () => !state.settings.testMode,
+  ][i]();
+
+  function renderSteps() {
+    const el = $('tab');
+    if (step === 2 && state.points.find(x => x.id === selected)) {
+      el.innerHTML = stepHeader() + '<div id="stepBody"></div>';
+      bindStepHeader();
+      renderPointForm(state.points.find(x => x.id === selected), $('stepBody'));
+      drawFocus();
+      return;
+    }
+    el.innerHTML = stepHeader() + '<div id="stepBody" class="stack"></div>' + `
+      <div class="row" style="margin-top:16px">
+        <button class="btn ghost" id="stepPrev" ${step === 0 ? 'disabled' : ''}>← Vorige</button>
+        <div class="grow"></div>
+        ${step < STEPS.length - 1 ? `<button class="btn" id="stepNext">Volgende: ${STEPS[step + 1].name} →</button>` : ''}
+      </div>`;
+    bindStepHeader();
+    $('stepPrev').onclick = () => { step--; selected = null; renderTab(); draw(); };
+    if ($('stepNext')) $('stepNext').onclick = () => { step++; selected = null; renderTab(); draw(); };
+    [stepStartFinish, stepRoute, stepPoints, stepTreasures, stepSettings][step]($('stepBody'));
+    drawFocus();
+  }
+
+  function stepHeader() {
+    return `<div class="steps">${STEPS.map((s, i) => `<button class="step ${i === step ? 'on' : ''} ${stepDone(i) ? 'done' : ''}" data-step="${i}">
+      <span class="step-nr">${stepDone(i) ? '✓' : i + 1}</span><span>${s.icon} ${s.name}</span></button>`).join('')}</div>`;
+  }
+  function bindStepHeader() {
+    document.querySelectorAll('[data-step]').forEach(b => { b.onclick = () => { step = Number(b.dataset.step); selected = null; renderTab(); draw(); }; });
+  }
+  const hint = html => `<p class="muted" style="font-size:.9em;margin:0">${html}</p>`;
+
+  // Stap 1: start en finish
+  function stepStartFinish(el) {
+    const first = state.points[0], fin = finishPoint();
+    if (!gen.start && first) gen.start = { lat: first.lat, lng: first.lng };
+    if (!gen.end && fin) gen.end = { lat: fin.lat, lng: fin.lng };
+    const at = c => (c ? `<span style="color:var(--good)">✓ gekozen</span>` : '<span class="muted">nog niet gekozen</span>');
+    el.innerHTML = hint('Kies waar de teams gedropt worden en waar de finish is. Tik op een knop en daarna op de kaart.') + `
+      <div class="list-item"><span class="dot" style="background:#ff7a3d"></span><div class="grow"><b>Start (dropplek)</b><div style="font-size:.85em">${at(gen.start)}</div></div><button class="btn ghost small" id="pickStart">📍 Kies op kaart</button></div>
+      <div class="list-item"><span class="dot" style="background:#3ee08f"></span><div class="grow"><b>Finish</b><div style="font-size:.85em">${at(gen.end)}</div></div><button class="btn ghost small" id="pickEnd">🏁 Kies op kaart</button></div>
+      <button class="btn block" id="sfSave" ${gen.start && gen.end ? '' : 'disabled'}>✅ Start en finish vastzetten</button>
+      ${hint(first ? 'Vastzetten verplaatst het eerste punt naar de start en het laatste punt (de finish) naar de finish.' : 'Vastzetten maakt een startpunt en een finishpunt met het codewoord aan.')}`;
+    $('pickStart').onclick = () => setMode('pickStart', 'Tik op de kaart waar de teams gedropt worden');
+    $('pickEnd').onclick = () => setMode('pickEnd', 'Tik op de kaart waar de finish is');
+    $('sfSave').onclick = async () => {
+      try {
+        const base = { radius: state.settings.radius };
+        if (state.points.length >= 2) {
+          await api('/api/admin/point', { ...state.points[0], ...gen.start });
+          await api('/api/admin/point', { ...state.points[state.points.length - 1], ...gen.end });
+        } else {
+          for (const p of [...state.points]) await api('/api/admin/point/' + p.id, null, 'DELETE');
+          await api('/api/admin/point', { ...base, ...gen.start, name: 'Start', type: 'checkin', points: 50, intro: 'Welkom bij de dropping! Check hier in om te beginnen.' });
+          await api('/api/admin/point', { ...base, ...gen.end, name: 'Finish', type: 'vraag', points: 150, intro: 'De laatste etappe!',
+            question: 'Welk woord vormen alle verzamelde letters?', answers: state.settings.codeword || 'drop' });
+        }
+        App.toast('✅ Start en finish staan vast', 'good');
+        step = 1; renderTab(); draw();
+      } catch (e) { App.toast(e.message, 'bad'); }
+    };
+  }
+
+  // Stap 2: de route tussen start en finish
+  function stepRoute(el) {
+    el.innerHTML = hint('Leg de route vast waarover de teams lopen. Automatisch over echte paden, of zelf tekenen langs de weg.') +
+      genCard().replace('Route automatisch maken', 'Automatisch over paden') + `
+      ${state.paths.map(r => `<div class="list-item" data-path="${r.id}"><div class="grow"><b>${esc(r.name)}</b>
+        <div class="muted" style="font-size:.8em">${App.fmtDist(lineLength(r.line))}${lineCrossesZone(r.line) ? ' · <span style="color:var(--bad)">⚠️ door verboden gebied</span>' : ' · ✅ buiten het bos'}</div></div>
+        <button class="btn danger small">Verwijderen</button></div>`).join('')}
+      <button class="btn ghost block" id="drawPath">✏️ Zelf een route tekenen</button>`;
+    bindGen();
+    el.querySelectorAll('[data-path]').forEach(li => {
+      li.querySelector('button').onclick = async () => { if (confirm('Route verwijderen?')) await api('/api/admin/path/' + li.dataset.path, null, 'DELETE'); };
+      li.onclick = e => { if (!e.target.closest('button')) map.fitBounds(state.paths.find(r => r.id === li.dataset.path).line); };
+    });
+    $('drawPath').onclick = () => {
+      draft = gen.start ? [[gen.start.lat, gen.start.lng]] : [];
+      drawDraft();
+      setMode('path', 'Tik langs de weg naar de finish · <button class="btn small" id="pathUndo">↶</button> <button class="btn small" id="pathDone">Klaar</button> <button class="btn ghost small" id="pathCancel">Stop</button>');
+      $('pathUndo').onclick = e => { e.stopPropagation(); draft.pop(); drawDraft(); };
+      $('pathDone').onclick = async e => {
+        e.stopPropagation();
+        if (gen.end) draft.push([gen.end.lat, gen.end.lng]);
+        if (draft.length < 2) return App.toast('Tik minstens één punt aan', 'bad');
+        if (lineCrossesZone(draft) && !confirm('Deze route gaat door een verboden gebied. Toch opslaan?')) return;
+        try { await api('/api/admin/path', { name: 'Route', line: draft }); App.toast('🛤️ Route opgeslagen', 'good'); }
+        catch (err) { App.toast(err.message, 'bad'); }
+        draft = []; drawDraft(); setMode(null);
+      };
+      $('pathCancel').onclick = e => { e.stopPropagation(); draft = []; drawDraft(); setMode(null); };
+    };
+    // In het stappenplan alleen de route, punten zet je in de volgende stap zelf
+    if ($('genCount')) { $('genCount').value = 0; $('genCount').min = 0; gen.count = 0; }
+  }
+
+  // Stap 3: punten op of naast de route
+  function stepPoints(el) {
+    const fin = finishPoint();
+    el.innerHTML = hint(`Zet punten op of naast de route: tik op de knop en daarna op de kaart. Vlak bij de route springt het punt vanzelf op de route. Tik op een punt om de opdracht in te vullen, met hulp van 💡.`) + `
+      <button class="btn block" id="addPoint">➕ Punt op de route zetten</button>
+      ${legWarnings()}
+      <div>${state.points.map((x, i) => `
+        <div class="list-item" data-id="${x.id}">
+          <div class="num">${x === fin ? '🏁' : i + 1}</div>
+          <div class="grow"><b>${esc(x.name)}</b><div class="muted" style="font-size:.8em">${TYPES[x.type]}${x.kompas ? ' · 🧭 kompas' : ''}${x.letter ? ' · letter ' + esc(x.letter) : ''} · ${x.points} pt
+            ${x.type !== 'checkin' && !x.question ? ' · <span style="color:var(--warn)">nog geen opdracht</span>' : ''}</div></div>
+          <button class="btn ghost small" data-up="${i}" ${i === 0 ? 'disabled' : ''}>↑</button>
+          <button class="btn ghost small" data-down="${i}" ${i === state.points.length - 1 ? 'disabled' : ''}>↓</button>
+        </div>`).join('') || '<p class="muted">Nog geen punten.</p>'}</div>`;
+    $('addPoint').onclick = () => setMode('point', 'Tik op of naast de route waar het punt moet komen');
+    el.querySelectorAll('.list-item').forEach(li => {
+      li.onclick = e => {
+        if (e.target.closest('button')) return;
+        selected = li.dataset.id;
+        const q = state.points.find(x => x.id === selected);
+        map.setView([q.lat, q.lng], Math.max(map.getZoom(), 16));
+        renderTab(); draw();
+      };
+    });
+    el.querySelectorAll('[data-up],[data-down]').forEach(b => {
+      b.onclick = async () => {
+        const ids = state.points.map(x => x.id);
+        const i = Number(b.dataset.up ?? b.dataset.down), j = b.dataset.up != null ? i - 1 : i + 1;
+        [ids[i], ids[j]] = [ids[j], ids[i]];
+        try { await api('/api/admin/order', { ids }); } catch (e) { App.toast(e.message, 'bad'); }
+      };
+    });
+  }
+
+  // Stap 4: schatten verstoppen
+  function stepTreasures(el) {
+    renderTreasures(el);
+  }
+
+  // Stap 5: instellingen van de dropping
+  function stepSettings(el) {
+    renderSettings(el);
+    el.insertAdjacentHTML('afterbegin', hint('Laatste stap: naam, codewoord en hoe het spel werkt. Zet de testmodus uit voor het echte spel. Per stuk route stel je bij het punt zelf de kompasmodus en de straal in.'));
+  }
+
+  // ---- markeren op de kaart wat je aan het doen bent ----
+  function drawFocus() {
+    if (!map) return;
+    layers.focus.clearLayers();
+    const glow = (line, color) => {
+      L.polyline(line, { color, weight: 16, opacity: 0.25, interactive: false }).addTo(layers.focus);
+      L.polyline(line, { color, weight: 6, opacity: 0.95, interactive: false }).addTo(layers.focus);
+    };
+    const ring = (ll, color) => L.marker(ll, { interactive: false, zIndexOffset: -10,
+      icon: L.divIcon({ className: '', html: `<div class="focus-ring" style="color:${color}"></div>`, iconSize: [60, 60], iconAnchor: [30, 30] }) }).addTo(layers.focus);
+    const p = state.points.find(x => x.id === selected);
+    if (p) {
+      // Het stuk route naar dit punt licht op: daar gelden de kompasmodus en de straal van dit punt
+      const i = state.points.indexOf(p);
+      if (i > 0) glow(legBetween(state.points[i - 1], p), '#4dd2ff');
+      ring([p.lat, p.lng], '#4dd2ff');
+      return;
+    }
+    if (tab !== 'stappen') return;
+    if (step === 0) { if (gen.start) ring([gen.start.lat, gen.start.lng], '#ff7a3d'); if (gen.end) ring([gen.end.lat, gen.end.lng], '#3ee08f'); }
+    if (step === 1) state.paths.forEach(r => glow(r.line, '#ffc44d'));
+    if (step === 3) state.treasures.forEach(t => ring([t.lat, t.lng], '#ffc44d'));
+  }
+
+  // Stuk van de getekende route tussen twee punten (zelfde rekenwijze als bij de spelers)
+  function along(line, p) {
+    const k = Math.cos(p.lat * Math.PI / 180);
+    let best = { at: 0, off: Infinity, ll: null }, cum = 0;
+    for (let i = 1; i < line.length; i++) {
+      const a = { lat: line[i - 1][0], lng: line[i - 1][1] }, b = { lat: line[i][0], lng: line[i][1] };
+      const len = App.distance(a, b), dx = (b.lng - a.lng) * k, dy = b.lat - a.lat;
+      const t = dx || dy ? Math.min(1, Math.max(0, (((p.lng - a.lng) * k) * dx + (p.lat - a.lat) * dy) / (dx * dx + dy * dy))) : 0;
+      const q = { lat: a.lat + (b.lat - a.lat) * t, lng: a.lng + (b.lng - a.lng) * t };
+      const off = App.distance(p, q);
+      if (off < best.off) best = { at: cum + len * t, off, ll: q };
+      cum += len;
+    }
+    return best;
+  }
+  function legBetween(from, to) {
+    let best = null;
+    for (const r of state.paths) {
+      if (r.line.length < 2) continue;
+      const a = along(r.line, from), b = along(r.line, to);
+      if (!best || a.off + b.off < best.off) best = { line: r.line, a: a.at, b: b.at, off: a.off + b.off };
+    }
+    if (!best || best.off > 600) return [[from.lat, from.lng], [to.lat, to.lng]];
+    const lo = Math.min(best.a, best.b), hi = Math.max(best.a, best.b), out = [];
+    let cum = 0;
+    for (let i = 0; i < best.line.length; i++) {
+      if (i) cum += App.distance({ lat: best.line[i - 1][0], lng: best.line[i - 1][1] }, { lat: best.line[i][0], lng: best.line[i][1] });
+      if (cum >= lo && cum <= hi) out.push(best.line[i]);
+    }
+    if (best.a > best.b) out.reverse();
+    return [[from.lat, from.lng], ...out, [to.lat, to.lng]];
+  }
+  // Een nieuw punt dicht bij de route springt op de route
+  function snapToRoute(ll) {
+    let best = null;
+    for (const r of state.paths) { const a = along(r.line, ll); if (a.ll && (!best || a.off < best.off)) best = a; }
+    return best && best.off <= 80 ? best.ll : ll;
+  }
+
+  // ---- hulp bij het verzinnen van opdrachten ----
+  const IDEAS = {
+    vraag: [
+      { question: 'Lampen uit en 30 seconden doodstil. Hoeveel verschillende geluiden hoorden jullie?', answers: '', hint: 'Elk antwoord telt, als jullie maar echt stil waren.' },
+      { question: 'Hoe meer je ervan weghaalt, hoe groter het wordt. Wat is het?', answers: 'gat|een gat|kuil', hint: 'Denk aan graven.' },
+      { question: 'Wat heeft een hals maar geen hoofd, en draagt een kurk?', answers: 'fles|een fles', hint: 'Je drinkt eruit.' },
+      { question: 'Ik heb steden zonder huizen en rivieren zonder water. Wat ben ik?', answers: 'kaart|landkaart|een kaart|plattegrond', hint: 'Jullie hebben er vanavond geen.' },
+      { question: 'Tel de bomen binnen 10 meter van dit punt. Hoeveel zijn het?', answers: '', hint: 'Ook de kleine tellen mee.' },
+      { question: 'Verzin een strijdkreet van precies vier woorden en roep hem drie keer samen. Typ hem hier.', answers: '', hint: 'Vier woorden, niet meer en niet minder.' },
+      { question: 'Wat wordt natter naarmate het meer droogt?', answers: 'handdoek|een handdoek', hint: 'Na het douchen.' },
+      { question: 'Welk getal krijg je als je alle cijfers van 1 tot en met 9 optelt?', answers: '45|vijfenveertig', hint: '1+9, 2+8, 3+7...' },
+      { question: 'Hoe heet het sterrenbeeld dat lijkt op een steelpan?', answers: 'grote beer|de grote beer|steelpan|grote wagen', hint: 'Een groot dier.' },
+    ],
+    keuze: [
+      { question: 'Welke ster wijst (bijna) altijd het noorden aan?', options: ['Sirius', 'De Poolster', 'Venus', 'Betelgeuze'], correct: 1, hint: 'Volg de Steelpan.' },
+      { question: 'Hoe lang duurt het voordat je ogen helemaal aan het donker gewend zijn?', options: ['10 seconden', '2 minuten', '20 tot 30 minuten', '2 uur'], correct: 2, hint: 'Langer dan je denkt.' },
+      { question: 'Welk dier kan het best in het donker zien?', options: ['Kat', 'Uil', 'Spookdiertje', 'Vos'], correct: 2, hint: 'Het heeft enorme ogen voor zijn formaat.' },
+      { question: 'Hoe vliegen vleermuizen in het donker zonder te botsen?', options: ['Met hun ogen', 'Met echo’s van geluid', 'Op de geur', 'Ze botsen gewoon'], correct: 1, hint: 'Denk aan een sonar.' },
+      { question: 'Welke kant komt de zon op?', options: ['Noord', 'Oost', 'Zuid', 'West'], correct: 1, hint: 'Ex oriente lux.' },
+      { question: 'Hoeveel stappen zet een volwassene ongeveer op één kilometer?', options: ['Zo’n 400', 'Zo’n 1.300', 'Zo’n 5.000', 'Zo’n 10.000'], correct: 1, hint: 'Een stap is ongeveer 75 cm.' },
+      { question: 'Wat is de snelste manier om warm te blijven op een koude avond?', options: ['Stilstaan', 'Muts op', 'IJsje eten', 'Jas open'], correct: 1, hint: 'Veel warmte gaat via je hoofd weg.' },
+      { question: 'Welk van deze dieren hoor je ’s nachts het vaakst in het bos?', options: ['Bosuil', 'Merel', 'Koekoek', 'Specht'], correct: 0, hint: 'Hoe-hoe.' },
+    ],
+    opdracht: [
+      { question: 'Blinde mol: één van jullie loopt met de ogen dicht 20 meter, de rest mag alleen geluiden maken. Gelukt? Druk op gedaan.' },
+      { question: 'Maak een menselijke piramide van minstens drie mensen en houd hem 5 seconden vast.' },
+      { question: 'Zing samen het refrein van een liedje dat iedereen kent, zo zacht als je kunt.' },
+      { question: 'Doe 20 seconden lang alsof jullie een standbeeld zijn. Wie beweegt, begint opnieuw.' },
+      { question: 'Vind iets in de natuur in elke kleur van het stoplicht en laat het aan elkaar zien.' },
+      { question: 'Iedereen vertelt in één zin het engste wat hij ooit in het donker meemaakte.' },
+      { question: 'Loop 30 meter in een rij, met je handen op de schouders van je voorganger en je ogen dicht. Alleen de achterste mag kijken.' },
+    ],
+    foto: [
+      { question: 'Lichtkunst: maak met telefoonlampjes samen een letter of vorm en fotografeer het (nachtmodus helpt).' },
+      { question: 'Maak de poster van jullie eigen horrorfilm: de engste groepsfoto, alleen met telefoonlampjes als licht.' },
+      { question: 'Maak een groepsfoto waarop niemand met zijn voeten de grond raakt.' },
+      { question: 'Fotografeer iets op dit punt dat op een gezicht lijkt.' },
+      { question: 'Maak een foto waarop het lijkt alsof jullie de maan vasthouden.' },
+      { question: 'Albumhoes: maak de hoes van jullie eerste album, met een bandnaam in de foto (op papier of met licht).' },
+      { question: 'Silhouet-foto: iedereen voor één lamp, alleen jullie schaduwen zijn te zien.' },
+    ],
+  };
+  const usedIdeas = new Set();
+  function pickIdea(type) {
+    const list = IDEAS[type] || IDEAS.vraag;
+    const fresh = list.filter(x => !usedIdeas.has(x.question) && !state.points.some(p => p.question === x.question));
+    const pick = (fresh.length ? fresh : list)[Math.floor(Math.random() * (fresh.length || list.length))];
+    usedIdeas.add(pick.question);
+    return pick;
+  }
+
   // ---- droppings: meerdere routes naast elkaar ----
   function switchDropping(id) {
     App.store.set('adminDropping', id);
@@ -798,9 +1090,8 @@
   }
 
   // Instellingen
-  function renderSettings() {
+  function renderSettings(el = $('tab')) {
     const s = state.settings;
-    const el = $('tab');
     el.innerHTML = `<div class="stack">
       <div><label>Naam van deze dropping</label><input id="s_title" value="${esc(s.title)}"></div>
       <div class="grid2">
