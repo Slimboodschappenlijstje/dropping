@@ -30,24 +30,19 @@
     </div>
   </div>
   <aside class="panel">
-    <div class="row" style="margin-bottom:10px">
-      <select class="grow" id="dropSel" title="Welke dropping bewerk je?" style="font-weight:700"></select>
-      <a class="btn ghost small" href="/scorebord" target="_blank" id="scoreLink">🏆</a>
-      <a class="btn ghost small" href="/tv" target="_blank" title="Tv-scherm" id="tvLink">📺</a>
-      <button class="btn ghost small" id="logout">🚪 Uitloggen</button>
+    <div class="panel-top">
+      <select class="grow" id="dropSel" title="Welke dropping bewerk je?"></select>
+      <a class="icon-btn" href="/scorebord" target="_blank" id="scoreLink" title="Scorebord">🏆</a>
+      <a class="icon-btn" href="/tv" target="_blank" title="Tv-scherm" id="tvLink">📺</a>
+      <button class="icon-btn" id="logout" title="Uitloggen">🚪</button>
     </div>
-    <div class="tabs" id="tabs">
-      <button data-tab="stappen" class="on">🧭 Stappenplan</button>
-      <button data-tab="droppings">🗺️ Droppings</button>
-      <button data-tab="punten">📍 Punten</button>
-      <button data-tab="teams">👥 Teams</button>
-      <button data-tab="zones">⛔ Zones</button>
-      <button data-tab="route">🛤️ Route</button>
-      <button data-tab="schatten">💎 Schatten</button>
-      <button data-tab="fotos">📸 Foto's</button>
-      <button data-tab="live">📡 Live</button>
-      <button data-tab="instellingen">⚙️</button>
-    </div>
+    <nav class="nav" id="tabs">
+      <button data-tab="stappen" class="on"><i>🧭</i>Maken</button>
+      <button data-tab="teams"><i>👥</i>Teams</button>
+      <button data-tab="live"><i>📡</i>Live</button>
+      <button data-tab="fotos"><i>📸</i>Foto's</button>
+      <button data-tab="droppings"><i>🗂️</i>Droppings</button>
+    </nav>
     <div id="tab"></div>
   </aside>
 </div>

@@ -17,7 +17,7 @@ const App = (() => {
       body: body ? JSON.stringify(body) : undefined,
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw Object.assign(new Error(data.error || 'Er ging iets mis'), { status: res.status });
+    if (!res.ok) throw Object.assign(new Error(data.error || 'Er ging iets mis'), { status: res.status, data });
     return data;
   }
 

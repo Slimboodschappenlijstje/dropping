@@ -2,7 +2,12 @@
 // zoekt een route over die paden buiten de verboden zones, en verdeelt punten langs de route.
 const { distance, inZone } = require('./game');
 
-const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
+const OVERPASS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter',
+  'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+];
 
 // Welke wegen mogen, en hoe prettig ze zijn om in het donker te lopen (lager = liever).
 const WAY_COST = {
@@ -32,7 +37,7 @@ function bboxFor(state, start, end) {
   };
 }
 
-async function fetchOverpass(b) {
+function overpassQuery(b) {
   const box = `${b.s},${b.w},${b.n},${b.e}`;
   const q = `[out:json][timeout:90];
 (
@@ -44,20 +49,31 @@ async function fetchOverpass(b) {
   node["leisure"="picnic_table"](${box});
 );
 out geom qt;`;
-  let lastErr;
+  return q;
+}
+
+// Probeert de Overpass-servers een voor een. Een server die een foutpagina (XML/HTML) stuurt telt als mislukt.
+async function fetchOverpass(b) {
+  const q = overpassQuery(b);
+  const errs = [];
   for (const url of OVERPASS) {
     try {
       const r = await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'dropping-familieweekend/1.0' },
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'dropping-familieweekend/1.0 (Node)', Accept: 'application/json' },
         body: 'data=' + encodeURIComponent(q),
-        signal: AbortSignal.timeout(100000),
+        signal: AbortSignal.timeout(60000),
       });
-      if (!r.ok) throw new Error('Overpass ' + r.status);
-      return await r.json();
-    } catch (e) { lastErr = e; }
+      const text = await r.text();
+      if (!r.ok) throw new Error(r.status + ' ' + text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 120));
+      let json;
+      try { json = JSON.parse(text); } catch { throw new Error('geen JSON: ' + text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 160)); }
+      if (!Array.isArray(json.elements)) throw new Error('onverwacht antwoord');
+      if (json.remark && !json.elements.length) throw new Error('melding: ' + json.remark.slice(0, 160));
+      return json;
+    } catch (e) { errs.push(new URL(url).host + ': ' + e.message); }
   }
-  throw lastErr;
+  throw new Error(errs.join(' | '));
 }
 
 function blocked(tags) {
@@ -162,12 +178,14 @@ function sideOf(line, start, end) {
   return sum > 0 ? 'linksom' : 'rechtsom';
 }
 
-async function preview(state, start, end) {
+// osm: kaartgegevens die de browser zelf heeft opgehaald (als de server er niet bij kan).
+async function preview(state, start, end, osm) {
   const b = bboxFor(state, start, end);
   const key = JSON.stringify([b, state.zones]);
-  if (!cache || cache.key !== key) {
-    const osm = await fetchOverpass(b);
-    cache = { key, ...buildGraph(state, osm) };
+  if (osm && Array.isArray(osm.elements)) cache = { key, ...buildGraph(state, osm) };
+  else if (!cache || cache.key !== key) {
+    const data = await fetchOverpass(b);
+    cache = { key, ...buildGraph(state, data) };
   }
   const graph = cache;
   const s = nearestNode(graph, start), e = nearestNode(graph, end);
@@ -228,4 +246,6 @@ function placePoints(state, line, count) {
   return { points: out, total: Math.round(total) };
 }
 
-module.exports = { preview, placePoints, lengthOf };
+function queryFor(state, start, end) { return overpassQuery(bboxFor(state, start, end)); }
+
+module.exports = { preview, placePoints, lengthOf, queryFor, OVERPASS };

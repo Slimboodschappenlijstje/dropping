@@ -30,7 +30,7 @@ app.use((req, res, next) => {
 });
 
 const smallJson = express.json({ limit: '200kb' });
-const BIG_BODY = ['/api/photo', '/api/admin/import'];
+const BIG_BODY = ['/api/photo', '/api/admin/import', '/api/admin/routegen/preview'];
 app.use((req, res, next) => (BIG_BODY.includes(req.path) ? next() : smallJson(req, res, next)));
 // Altijd de nieuwste versie laten ophalen, ook op telefoons die agressief cachen.
 app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'], setHeaders: res => res.setHeader('Cache-Control', 'no-cache') }));
@@ -152,18 +152,44 @@ app.post('/api/login', (req, res) => {
   res.json({ token: newToken({ type: 'team', teamId: team.id, droppingId: req.d.id }), team: { id: team.id, name: team.name }, dropping: { id: req.d.id, name: req.d.settings.title } });
 });
 
+// Beheerwachtwoord: zelf gekozen (versleuteld opgeslagen) of anders ADMIN_PIN van Render.
+const hashPin = (pin, salt) => crypto.scryptSync(String(pin).trim().toLowerCase(), salt, 32).toString('hex');
+function adminPinOk(pin) {
+  const p = String(pin || '').trim();
+  if (!p) return false;
+  if (db.admin && db.admin.hash) {
+    const h = Buffer.from(hashPin(p, db.admin.salt), 'hex'), want = Buffer.from(db.admin.hash, 'hex');
+    return h.length === want.length && crypto.timingSafeEqual(h, want);
+  }
+  return p.toLowerCase() === ADMIN_PIN.toLowerCase();
+}
+
 // Maximaal 8 foute pogingen per 5 minuten per adres, zodat het wachtwoord niet te raden valt
 const loginTries = new Map();
 app.post('/api/admin/login', (req, res) => {
   const ip = req.ip, now = Date.now();
   const t = loginTries.get(ip) && loginTries.get(ip).until > now ? loginTries.get(ip) : { count: 0, until: now + 5 * 60000 };
   if (t.count >= 8) return res.status(429).json({ error: 'Te vaak geprobeerd. Wacht een paar minuten.' });
-  if (String(req.body.pin || '').trim().toLowerCase() !== ADMIN_PIN.toLowerCase()) {
+  if (!adminPinOk(req.body.pin)) {
     t.count++; loginTries.set(ip, t);
     return res.status(401).json({ error: 'Wachtwoord klopt niet.' });
   }
   loginTries.delete(ip);
   res.json({ token: newToken({ type: 'admin' }) });
+});
+
+app.post('/api/admin/password', adminAuth, (req, res) => {
+  if (!adminPinOk(req.body.current)) return res.status(401).json({ error: 'Het huidige wachtwoord klopt niet.' });
+  const next = String(req.body.next || '').trim();
+  if (next.length < 6) return res.status(400).json({ error: 'Kies een wachtwoord van minstens 6 tekens.' });
+  const salt = crypto.randomBytes(16).toString('hex');
+  db.admin = { salt, hash: hashPin(next, salt), at: Date.now() };
+  // Andere ingelogde beheerders (en tv's) moeten opnieuw inloggen
+  const mine = (req.headers.authorization || '').replace(/^Bearer /, '');
+  for (const [k, v] of Object.entries(db.sessions)) if (v.type === 'admin' && k !== mine) delete db.sessions[k];
+  store.save(db);
+  console.log('Beheerwachtwoord gewijzigd');
+  res.json({ ok: true });
 });
 
 // Foutmeldingen van telefoons, alleen naar het logboek
@@ -433,16 +459,20 @@ app.delete('/api/admin/path/:id', adminAuth, (req, res) => {
 
 const latlng = p => (p && Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lng)) ? { lat: Number(p.lat), lng: Number(p.lng) } : null);
 
-app.post('/api/admin/routegen/preview', adminAuth, async (req, res) => {
+app.post('/api/admin/routegen/preview', express.json({ limit: '25mb' }), adminAuth, async (req, res) => {
   const start = latlng(req.body.start), end = latlng(req.body.end);
   if (!start || !end) return res.status(400).json({ error: 'Kies een start en een finish.' });
   try {
-    const out = await routegen.preview(req.d, start, end);
+    const out = await routegen.preview(req.d, start, end, req.body.osm);
     if (out.error) return res.status(400).json(out);
     res.json(out);
   } catch (e) {
     console.error('Route maken mislukt:', e.message);
-    res.status(502).json({ error: 'De kaartgegevens van OpenStreetMap zijn nu niet bereikbaar. Probeer het over een minuut opnieuw.' });
+    // De browser kan het daarna zelf proberen: geef de vraag en de servers mee.
+    res.status(502).json({
+      error: 'De kaartgegevens van OpenStreetMap zijn nu niet bereikbaar. Probeer het over een minuut opnieuw, of teken de route zelf.',
+      overpass: { query: routegen.queryFor(req.d, start, end), urls: routegen.OVERPASS },
+    });
   }
 });
 

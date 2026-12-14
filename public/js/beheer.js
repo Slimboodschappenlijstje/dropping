@@ -28,7 +28,7 @@
     $('admin').style.display = 'grid';
     initMap();
     socket = io({ auth: { token: App.store.get('adminToken'), dropping: state.dropping.id } });
-    socket.on('admin', s => { state = s; draw(); if (!(tab === 'punten' && selected) && !isTyping() && !dirty) renderTab(); });
+    socket.on('admin', s => { state = s; draw(); if (!(selected && tab === 'stappen' && step === 2) && !isTyping() && !dirty) renderTab(); });
     socket.on('newPhoto', ph => { App.buzz([80, 40, 80]); showPhotoModal(ph); });
     socket.on('pos', ({ teamId, lat, lng, ts }) => {
       const pr = state.progress[teamId] || (state.progress[teamId] = { results: {} });
@@ -253,12 +253,17 @@
     draw();
   };
 
+  // Oude tabbladen bestaan nog als stap in het stappenplan.
+  const ALIAS = { punten: 2, route: 1, zones: 1, schatten: 3, instellingen: 4 };
   function renderTab() {
     dirty = false;
+    if (tab in ALIAS) { step = ALIAS[tab]; tab = 'stappen'; }
     document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
     ({ stappen: renderSteps, droppings: renderDroppings, punten: renderPoints, teams: renderTeams, zones: renderZones, route: renderPaths, schatten: renderTreasures, fotos: renderPhotos, live: renderLive, instellingen: renderSettings })[tab]();
     const pending = state.photos.filter(p => p.status === 'wacht').length;
-    document.querySelector('[data-tab=fotos]').textContent = pending ? `📸 Foto's (${pending})` : "📸 Foto's";
+    document.querySelector('[data-tab=fotos]').innerHTML = `<i>📸</i>Foto's${pending ? `<b class="badge">${pending}</b>` : ''}`;
+    const live = (state.teams || []).filter(t => { const pos = state.progress && state.progress[t.id] && state.progress[t.id].pos; return pos && Date.now() - pos.ts < 240000; }).length;
+    document.querySelector('[data-tab=live]').innerHTML = `<i>📡</i>Live${live ? `<b class="badge good">${live}</b>` : ''}`;
   }
 
   // Punten
@@ -327,16 +332,17 @@
     if (gen.end) pin(gen.end, '🏁', '#3ee08f');
   }
 
-  function genCard() {
+  function genCard(inSteps) {
     const p = c => c ? `${c.lat.toFixed(4)}, ${c.lng.toFixed(4)}` : 'nog niet gekozen';
     const opts = gen.options ? gen.options.map((o, i) => `
       <label class="list-item ${i === gen.chosen ? 'sel' : ''}" style="cursor:pointer"><input type="radio" name="genOpt" value="${i}" ${i === gen.chosen ? 'checked' : ''}>
         <span class="dot" style="background:${GEN_COLORS[i]}"></span><b class="grow">${o.side === 'linksom' ? '↺ Linksom' : '↻ Rechtsom'}</b><span>${App.fmtDist(o.length)}</span></label>`).join('') : '';
-    return `<div class="card stack" style="padding:14px;margin-bottom:14px;border-color:var(--accent)">
-      <b>🪄 Route automatisch maken</b>
+    const hide = inSteps ? ' style="display:none"' : '';
+    return `<div class="section stack">
+      <h3>🪄 Route automatisch maken</h3>
       <div class="muted" style="font-size:.85em">Berekent een route over echte paden en wegen uit OpenStreetMap, buiten de rode zones, en zet punten bij bankjes, uitkijkpunten en monumenten onderweg.</div>
-      <div class="row"><div class="grow" style="font-size:.9em">🟠 Start (dropplek): <span class="muted">${p(gen.start)}</span></div><button class="btn ghost small" id="pickStart">Kies op kaart</button></div>
-      <div class="row"><div class="grow" style="font-size:.9em">🏁 Finish: <span class="muted">${p(gen.end)}</span></div><button class="btn ghost small" id="pickEnd">Kies op kaart</button></div>
+      <div class="row"${hide}><div class="grow" style="font-size:.9em">🟠 Start (dropplek): <span class="muted">${p(gen.start)}</span></div><button class="btn ghost small" id="pickStart">Kies op kaart</button></div>
+      <div class="row"${hide}><div class="grow" style="font-size:.9em">🏁 Finish: <span class="muted">${p(gen.end)}</span></div><button class="btn ghost small" id="pickEnd">Kies op kaart</button></div>
       <button class="btn" id="genPreview" ${gen.start && gen.end && !gen.busy ? '' : 'disabled'}>${gen.busy ? '⏳ Paden ophalen… (kan 30 sec duren)' : '🔍 Bereken routes'}</button>
       ${opts ? `<div>${opts}</div>
         <div class="grid2"><div><label>Punten onderweg</label><input id="genCount" type="number" min="1" max="20" value="${gen.count}"></div>
@@ -345,13 +351,40 @@
     </div>`;
   }
 
+  // Paden ophalen vanuit de browser en klein maken (alleen wat de routeberekening nodig heeft).
+  async function browserOverpass({ query, urls }) {
+    let last;
+    for (const url of urls) {
+      try {
+        const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'data=' + encodeURIComponent(query) });
+        if (!r.ok) throw new Error('status ' + r.status);
+        const j = JSON.parse(await r.text());
+        if (!Array.isArray(j.elements)) throw new Error('leeg');
+        const keep = ['highway', 'access', 'foot', 'name', 'tourism', 'amenity', 'historic', 'man_made', 'tower', 'leisure'];
+        const tags = t => { if (!t) return undefined; const o = {}; keep.forEach(k => { if (t[k] != null) o[k] = t[k]; }); return o; };
+        return { elements: j.elements.map(el => el.type === 'way'
+          ? { type: 'way', nodes: el.nodes, tags: tags(el.tags), geometry: (el.geometry || []).map(g => g && { lat: +g.lat.toFixed(6), lon: +g.lon.toFixed(6) }) }
+          : { type: el.type, lat: el.lat, lon: el.lon, tags: tags(el.tags) }) };
+      } catch (err) { last = err; }
+    }
+    throw new Error('De kaartgegevens zijn nu nergens bereikbaar (' + (last && last.message) + '). Teken de route zelf met ✏️ of probeer het later.');
+  }
+
   function bindGen() {
     $('pickStart').onclick = () => setMode('pickStart', 'Tik op de kaart waar de teams gedropt worden');
     $('pickEnd').onclick = () => setMode('pickEnd', 'Tik op de kaart waar de finish is');
     $('genPreview').onclick = async () => {
       gen.busy = true; renderTab();
       try {
-        const r = await api('/api/admin/routegen/preview', { start: gen.start, end: gen.end });
+        let r;
+        try { r = await api('/api/admin/routegen/preview', { start: gen.start, end: gen.end }); }
+        catch (e) {
+          // De server kan niet bij OpenStreetMap: dan haalt deze browser de paden zelf op.
+          if (!(e.data && e.data.overpass)) throw e;
+          App.toast('Server kan niet bij de kaart, ik haal de paden zelf op…');
+          const osm = await browserOverpass(e.data.overpass);
+          r = await api('/api/admin/routegen/preview', { start: gen.start, end: gen.end, osm });
+        }
         gen.options = r.options; gen.chosen = 0;
         map.fitBounds(L.latLngBounds(r.options.flatMap(o => o.line)).pad(0.1));
         App.toast(r.options.length > 1 ? 'Twee routes gevonden: kies linksom of rechtsom' : 'Route gevonden', 'good');
@@ -579,23 +612,27 @@
   }
 
   // Teams
+  let openTeam = null;
   function renderTeams() {
     const el = $('tab');
-    el.innerHTML = `<p class="muted" style="font-size:.85em">Elk team logt in met zijn pincode. Nieuwe teams krijgen vanzelf een makkelijke code: team 1 = 1111, team 2 = 2222, enzovoort. Met "start bij punt" laat je teams op een ander punt beginnen, zodat ze niet achter elkaar aan lopen.</p>
-      ${state.teams.map(t => `
-        <div class="card stack" style="padding:14px;margin-bottom:10px" data-team="${t.id}">
+    el.innerHTML = `<p class="hint">Tik op een team om naam, pincode of kleur te veranderen. Met "start bij punt" laat je teams op een ander punt beginnen, zodat ze niet achter elkaar aan lopen.</p>
+      <div class="stack" style="margin-top:12px">${state.teams.map(t => `
+        <details class="section team-row" data-team="${t.id}" ${openTeam === t.id ? 'open' : ''}>
+          <summary><span class="dot" style="background:${esc(t.color)}"></span><b class="grow">${esc(t.name)}</b><span class="muted" style="font-size:.85em">🔑 ${esc(t.pin)} · start ${(t.offset || 0) + 1}</span></summary>
           <div class="grid2">
             <div><label>Naam</label><input data-f="name" value="${esc(t.name)}"></div>
-            <div><label>Pincode</label><input data-f="pin" value="${esc(t.pin)}"></div>
+            <div><label>Pincode of wachtwoord</label><input data-f="pin" value="${esc(t.pin)}"></div>
             <div><label>Kleur</label><input data-f="color" type="color" value="${esc(t.color)}"></div>
             <div><label>Start bij punt</label><input data-f="offset" type="number" min="1" value="${(t.offset || 0) + 1}"></div>
           </div>
-          <div class="row"><button class="btn small grow" data-save>Opslaan</button><button class="btn danger small" data-del>Verwijderen</button></div>
-        </div>`).join('')}
-      <button class="btn block" id="addTeam">➕ Team toevoegen</button>`;
+          <div class="row" style="margin-top:10px"><button class="btn small grow" data-save>Opslaan</button><button class="btn danger small" data-del>Verwijderen</button></div>
+        </details>`).join('') || '<p class="muted">Nog geen teams.</p>'}</div>
+      <button class="btn block" id="addTeam" style="margin-top:12px">➕ Team toevoegen</button>`;
+    el.querySelectorAll('details[data-team]').forEach(d => { d.ontoggle = () => { if (d.open) openTeam = d.dataset.team; else if (openTeam === d.dataset.team) openTeam = null; }; });
     $('addTeam').onclick = async () => {
       const colors = ['#ff7a3d', '#3ee08f', '#4dd2ff', '#ffc44d', '#ff5ec4', '#b06bff'];
-      await api('/api/admin/team', { name: `Team ${state.teams.length + 1}`, color: colors[state.teams.length % colors.length], offset: state.teams.length });
+      const t = await api('/api/admin/team', { name: `Team ${state.teams.length + 1}`, color: colors[state.teams.length % colors.length], offset: state.teams.length });
+      if (t && t.id) { openTeam = t.id; if (!state.teams.some(x => x.id === t.id)) state.teams.push(t); renderTab(); }
     };
     el.querySelectorAll('[data-team]').forEach(card => {
       const f = k => card.querySelector(`[data-f=${k}]`).value;
@@ -610,9 +647,8 @@
   }
 
   // Verboden zones
-  function renderZones() {
-    const el = $('tab');
-    el.innerHTML = `<p class="muted" style="font-size:.85em">Teams krijgen een rode waarschuwing en trilling als ze in een verboden zone lopen, bijvoorbeeld het bos na zonsondergang.</p>
+  function renderZones(el = $('tab')) {
+    el.innerHTML = `<p class="muted" style="font-size:.85em;margin:0">Teams krijgen een rode waarschuwing en trilling als ze in een verboden zone lopen, bijvoorbeeld het bos na zonsondergang.</p>
       ${state.zones.map(z => `<div class="list-item" data-zone="${z.id}"><div class="grow"><b>${esc(z.name)}</b><div class="muted" style="font-size:.8em">${z.polygon.length} hoeken</div></div><button class="btn small" data-edit>✏️ Vorm</button><button class="btn danger small" data-del>✕</button></div>`).join('')}
       <button class="btn block" id="addZone">✏️ Zone tekenen</button>`;
     el.querySelectorAll('[data-zone]').forEach(li => {
@@ -687,7 +723,7 @@
       const route = routeFor(t);
       const cur = route.find(p => !(pr && pr.results[p.id] && pr.results[p.id].done));
       const pos = pr && pr.pos;
-      return `<div class="card" style="padding:14px;margin-bottom:10px">
+      return `<div class="section" style="margin-bottom:8px">
         <div class="row"><span class="dot" style="background:${esc(r.color)}"></span><b class="grow">${esc(r.name)}</b><b>${r.score} pt</b></div>
         <div class="bar"><div style="width:${r.total ? (r.done / r.total) * 100 : 0}%"></div></div>
         <div class="muted" style="font-size:.85em;margin:6px 0">${r.done}/${r.total} · nu: ${cur ? esc(cur.name) + (pr?.results[cur.id]?.arrivedAt ? ' (ingecheckt)' : ' (onderweg)') : '🏁 binnen'}
@@ -698,7 +734,7 @@
           <button class="btn ghost small" data-reset="${r.id}">🔄 Team resetten</button>
         </div></div>`;
     }).join('') || '<p class="muted">Nog geen teams.</p>';
-    el.insertAdjacentHTML('beforeend', '<button class="btn danger block" id="liveReset">🔄 Hele spel resetten (alle scores op 0)</button>');
+    el.insertAdjacentHTML('beforeend', '<details class="section" style="margin-top:18px"><summary class="muted">Noodknop</summary><button class="btn danger small" id="liveReset">🔄 Hele spel resetten (alle scores op 0)</button></details>');
     $('liveReset').onclick = resetAll;
     el.querySelectorAll('[data-find]').forEach(b => { b.onclick = () => { const p = state.progress[b.dataset.find].pos; map.setView([p.lat, p.lng], 17); }; });
     el.querySelectorAll('[data-skip]').forEach(b => { b.onclick = async () => { if (confirm('Dit team naar het volgende punt zetten?')) await api('/api/admin/skip/' + b.dataset.skip, {}); }; });
@@ -714,11 +750,11 @@
 
   // ---- stappenplan: een dropping maken in vaste volgorde ----
   const STEPS = [
-    { icon: '🏁', name: 'Start & finish' },
-    { icon: '🛤️', name: 'Route' },
-    { icon: '📍', name: 'Punten' },
-    { icon: '💎', name: 'Schatten' },
-    { icon: '⚙️', name: 'Instellingen' },
+    { icon: '🏁', name: 'Start & finish', short: 'Start' },
+    { icon: '🛤️', name: 'Route & verboden gebied', short: 'Route' },
+    { icon: '📍', name: 'Punten & opdrachten', short: 'Punten' },
+    { icon: '💎', name: 'Schatten', short: 'Schatten' },
+    { icon: '⚙️', name: 'Instellingen', short: 'Klaar' },
   ];
   let step = 0;
   const finishPoint = () => (state.settings.lastIsFinish && state.points.length > 1 ? state.points[state.points.length - 1] : null);
@@ -743,7 +779,7 @@
       <div class="row" style="margin-top:16px">
         <button class="btn ghost" id="stepPrev" ${step === 0 ? 'disabled' : ''}>← Vorige</button>
         <div class="grow"></div>
-        ${step < STEPS.length - 1 ? `<button class="btn" id="stepNext">Volgende: ${STEPS[step + 1].name} →</button>` : ''}
+        ${step < STEPS.length - 1 ? `<button class="btn" id="stepNext">${STEPS[step + 1].short} →</button>` : ''}
       </div>`;
     bindStepHeader();
     $('stepPrev').onclick = () => { step--; selected = null; renderTab(); draw(); };
@@ -753,13 +789,14 @@
   }
 
   function stepHeader() {
-    return `<div class="steps">${STEPS.map((s, i) => `<button class="step ${i === step ? 'on' : ''} ${stepDone(i) ? 'done' : ''}" data-step="${i}">
-      <span class="step-nr">${stepDone(i) ? '✓' : i + 1}</span><span>${s.icon} ${s.name}</span></button>`).join('')}</div>`;
+    return `<div class="stepper">${STEPS.map((s, i) => `<button class="${i === step ? 'on' : ''} ${stepDone(i) ? 'done' : ''}" data-step="${i}" title="${s.name}">
+      <span class="step-nr">${stepDone(i) ? '✓' : s.icon}</span><span class="step-name">${s.short}</span></button>`).join('')}</div>
+      <h2 class="step-title"><small>Stap ${step + 1} van ${STEPS.length}</small>${STEPS[step].icon} ${STEPS[step].name}</h2>`;
   }
   function bindStepHeader() {
     document.querySelectorAll('[data-step]').forEach(b => { b.onclick = () => { step = Number(b.dataset.step); selected = null; renderTab(); draw(); }; });
   }
-  const hint = html => `<p class="muted" style="font-size:.9em;margin:0">${html}</p>`;
+  const hint = html => `<p class="hint">${html}</p>`;
 
   // Stap 1: start en finish
   function stepStartFinish(el) {
@@ -794,13 +831,15 @@
 
   // Stap 2: de route tussen start en finish
   function stepRoute(el) {
-    el.innerHTML = hint('Leg de route vast waarover de teams lopen. Automatisch over echte paden, of zelf tekenen langs de weg.') +
-      genCard().replace('Route automatisch maken', 'Automatisch over paden') + `
+    el.innerHTML = hint('Leg de route vast waarover de teams lopen. Automatisch over echte paden, of zelf tekenen langs de weg. Teken eerst een verboden gebied (zoals het bos), dan loopt de automatische route eromheen.') +
+      `<details class="section" ${state.zones.length ? '' : 'open'}><summary>⛔ Verboden gebied <span class="muted">(${state.zones.length})</span></summary><div id="zoneBox" class="stack"></div></details>` +
+      genCard(true).replace('Route automatisch maken', 'Automatisch over paden') + `
       ${state.paths.map(r => `<div class="list-item" data-path="${r.id}"><div class="grow"><b>${esc(r.name)}</b>
         <div class="muted" style="font-size:.8em">${App.fmtDist(lineLength(r.line))}${lineCrossesZone(r.line) ? ' · <span style="color:var(--bad)">⚠️ door verboden gebied</span>' : ' · ✅ buiten het bos'}</div></div>
         <button class="btn danger small">Verwijderen</button></div>`).join('')}
       <button class="btn ghost block" id="drawPath">✏️ Zelf een route tekenen</button>`;
     bindGen();
+    renderZones($('zoneBox'));
     el.querySelectorAll('[data-path]').forEach(li => {
       li.querySelector('button').onclick = async () => { if (confirm('Route verwijderen?')) await api('/api/admin/path/' + li.dataset.path, null, 'DELETE'); };
       li.onclick = e => { if (!e.target.closest('button')) map.fitBounds(state.paths.find(r => r.id === li.dataset.path).line); };
@@ -1006,26 +1045,30 @@
   function renderDroppings() {
     const el = $('tab');
     el.innerHTML = `<div class="stack">
-      <p class="muted" style="font-size:.85em;margin:0">Elke dropping heeft een eigen route, teams en scores. Spelers zien op de startpagina alleen de droppings die op <b>actief</b> staan.</p>
-      ${state.droppings.map(d => `<div class="card" style="padding:12px">
-        <div class="row"><b class="grow">${esc(d.name)}</b>${d.id === state.dropping.id ? '<span class="pill">je bewerkt deze</span>' : ''}</div>
-        <div class="muted" style="font-size:.85em;margin:4px 0 8px">${d.points} punten · ${d.teams} teams</div>
-        <label style="display:flex;gap:8px;color:var(--text);margin-bottom:8px"><input type="checkbox" data-active="${esc(d.id)}" ${d.active ? 'checked' : ''}> Actief (spelers kunnen deze kiezen)</label>
-        <div class="row" style="gap:6px;flex-wrap:wrap">
-          ${d.id === state.dropping.id ? '' : `<button class="btn small" data-open="${esc(d.id)}">✏️ Bewerken</button>`}
-          <button class="btn ghost small" data-rename="${esc(d.id)}">Naam</button>
-          <button class="btn ghost small" data-copy="${esc(d.id)}">Kopie</button>
-          <button class="btn ghost small" data-export="${esc(d.id)}">⬇️ Back-up</button>
-          <button class="btn ghost small danger" data-del="${esc(d.id)}">🗑️ Verwijderen</button>
+      <p class="hint">Elke dropping heeft een eigen route, teams en scores. Spelers zien op de startpagina alleen de droppings die op <b>actief</b> staan.</p>
+      ${state.droppings.map(d => `<div class="section ${d.id === state.dropping.id ? 'current' : ''}">
+        <div class="row"><b class="grow">${esc(d.name)}</b>${d.id === state.dropping.id ? '<span class="pill">je bewerkt deze</span>' : `<button class="btn small" data-open="${esc(d.id)}">✏️ Bewerken</button>`}</div>
+        <div class="row" style="margin-top:6px;font-size:.85em">
+          <span class="muted grow">${d.points} punten · ${d.teams} teams</span>
+          <label style="display:flex;gap:6px;align-items:center;color:var(--text);margin:0"><input type="checkbox" data-active="${esc(d.id)}" ${d.active ? 'checked' : ''}> Actief</label>
+        </div>
+        <div class="row mini-actions">
+          <button data-rename="${esc(d.id)}">✏️ Naam</button>
+          <button data-copy="${esc(d.id)}">📄 Kopie</button>
+          <button data-export="${esc(d.id)}">⬇️ Back-up</button>
+          <button class="bad" data-del="${esc(d.id)}">🗑️</button>
         </div></div>`).join('')}
-      <hr style="border:0;border-top:1px solid var(--line);width:100%">
-      <div><label>Nieuwe dropping</label><input id="d_name" placeholder="Bijv. Kinderroute of Rondje Lunteren"></div>
-      <button class="btn" id="d_new">＋ Lege dropping maken</button>
-      <p class="muted" style="font-size:.8em;margin:0">Een lege dropping krijgt de verboden zones en Team 1 (pincode 1111). Met Kopie neem je de route, zones, teams en schatten over, zonder scores.</p>
-      <hr style="border:0;border-top:1px solid var(--line);width:100%">
-      <div><label>Back-up terugzetten</label>
-        <label class="btn ghost block" style="cursor:pointer;color:var(--text)">⬆️ Back-upbestand kiezen…<input type="file" id="d_import" accept=".json,application/json" style="display:none"></label></div>
-      <p class="muted" style="font-size:.8em;margin:0">Met ⬇️ Back-up sla je de route, punten, zones, teams en schatten van een dropping op als bestand (zonder scores en foto's). Bewaar het goed: verloopt of verdwijnt de database, dan zet je hier alles terug als nieuwe dropping.</p>
+      <div class="section stack">
+        <h3>＋ Nieuwe dropping</h3>
+        <input id="d_name" placeholder="Naam, bijv. Kinderroute of Rondje Lunteren">
+        <button class="btn" id="d_new">Lege dropping maken</button>
+        <p class="muted" style="font-size:.8em;margin:0">Krijgt de verboden zones en Team 1 (pincode 1111). Met 📄 Kopie neem je route, zones, teams en schatten over, zonder scores.</p>
+      </div>
+      <div class="section stack">
+        <h3>⬆️ Back-up terugzetten</h3>
+        <label class="btn ghost block" style="cursor:pointer;color:var(--text)">Back-upbestand kiezen…<input type="file" id="d_import" accept=".json,application/json" style="display:none"></label>
+        <p class="muted" style="font-size:.8em;margin:0">Met ⬇️ Back-up bewaar je route, punten, zones, teams en schatten als bestand (zonder scores en foto's). Verdwijnt de database, dan zet je hier alles terug als nieuwe dropping.</p>
+      </div>
     </div>`;
     const byId = id => state.droppings.find(d => d.id === id);
     el.querySelectorAll('[data-active]').forEach(c => { c.onchange = () => api('/api/admin/dropping/' + c.dataset.active, { active: c.checked }).catch(e => App.toast(e.message, 'bad')); });
@@ -1105,9 +1148,43 @@
       <div><label>Codewoord (bij de finish in te vullen; leeg = eerste antwoord van de finishvraag)</label><input id="s_code" value="${esc(s.codeword || '')}" placeholder="VLEERMUIS"></div>
       <a class="btn ghost" href="/tv?d=${esc(state.dropping.id)}" target="_blank">📺 Tv-scherm openen</a>
       <button class="btn" id="s_save">Opslaan</button>
-      <hr style="border:0;border-top:1px solid var(--line);width:100%">
-      <button class="btn danger" id="s_reset">🔄 Spel resetten: alle voortgang en scores wissen</button>
+      <div class="section stack" id="pwBox">
+        <h3>🔑 Wachtwoorden</h3>
+        <p class="muted" style="font-size:.82em;margin:0">Het beheerwachtwoord geldt voor het beheer en het tv-scherm. Teams loggen in met hun eigen wachtwoord; hoofdletters en spaties tellen daarbij niet mee.</p>
+        <div class="sub-h">Beheer en tv</div>
+        <input id="pw_cur" type="password" autocomplete="current-password" placeholder="Huidig wachtwoord">
+        <div class="grid2">
+          <input id="pw_new" type="password" autocomplete="new-password" placeholder="Nieuw (min. 6 tekens)">
+          <input id="pw_rep" type="password" autocomplete="new-password" placeholder="Nieuw, nog een keer">
+        </div>
+        <label style="display:flex;gap:8px;color:var(--text);font-size:.85em"><input type="checkbox" id="pw_show"> Wachtwoorden laten zien</label>
+        <button class="btn ghost block" id="pw_save">Beheerwachtwoord wijzigen</button>
+        <div class="sub-h" style="margin-top:8px">Teams in deze dropping</div>
+        ${state.teams.map(t => `<div class="row" data-pw="${t.id}"><span class="dot" style="background:${esc(t.color)}"></span><span class="grow" style="font-size:.9em">${esc(t.name)}</span>
+          <input data-f="pin" value="${esc(t.pin)}" style="width:150px" aria-label="Wachtwoord van ${esc(t.name)}"><button class="btn ghost small" data-pwsave>Opslaan</button></div>`).join('') || '<p class="muted" style="margin:0">Nog geen teams.</p>'}
+      </div>
+      <details class="section"><summary class="muted">Noodknop</summary>
+        <button class="btn danger small" id="s_reset">🔄 Spel resetten: alle voortgang en scores wissen</button></details>
     </div>`;
+    $('pw_show').onchange = e => ['pw_cur', 'pw_new', 'pw_rep'].forEach(id => { $(id).type = e.target.checked ? 'text' : 'password'; });
+    $('pw_save').onclick = async () => {
+      const cur = $('pw_cur').value, nw = $('pw_new').value.trim();
+      if (nw.length < 6) return App.toast('Kies een wachtwoord van minstens 6 tekens', 'bad');
+      if (nw !== $('pw_rep').value.trim()) return App.toast('De twee nieuwe wachtwoorden zijn niet hetzelfde', 'bad');
+      try {
+        await api('/api/admin/password', { current: cur, next: nw });
+        ['pw_cur', 'pw_new', 'pw_rep'].forEach(id => { $(id).value = ''; });
+        App.toast('🔑 Beheerwachtwoord gewijzigd. Andere beheerders en tv\'s moeten opnieuw inloggen.', 'good');
+      } catch (e) { App.toast(e.message, 'bad'); }
+    };
+    el.querySelectorAll('[data-pw]').forEach(row => {
+      row.querySelector('[data-pwsave]').onclick = async () => {
+        const t = state.teams.find(x => x.id === row.dataset.pw), pin = row.querySelector('input').value.trim();
+        if (!pin) return App.toast('Het wachtwoord mag niet leeg zijn', 'bad');
+        try { await api('/api/admin/team', { id: t.id, name: t.name, pin, color: t.color, offset: t.offset || 0 }); App.toast(`Wachtwoord van ${t.name} opgeslagen`, 'good'); }
+        catch (e) { App.toast(e.message, 'bad'); }
+      };
+    });
     $('s_save').onclick = async () => {
       await api('/api/admin/settings', { title: $('s_title').value, radius: Number($('s_radius').value), hintCost: Number($('s_hint').value), testMode: $('s_test').checked, showMap: $('s_map').checked, lastIsFinish: $('s_finish').checked, treasureReveal: Number($('s_reveal').value), codeword: $('s_code').value });
       App.toast('Instellingen opgeslagen', 'good');
