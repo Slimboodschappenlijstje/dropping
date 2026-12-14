@@ -15,8 +15,23 @@ const server = http.createServer(app);
 const io = new Server(server);
 let db; // { droppings: [...], sessions: {} }
 
+// Zolang de database niet bereikbaar is: een nette melding in plaats van een crash
+const DOWN_PAGE = `<!doctype html><html lang="nl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="30"><title>Dropping</title></head>
+<body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#070b18;color:#e8ecff;font:17px/1.5 system-ui,sans-serif;text-align:center;padding:24px">
+<div><div style="font-size:3rem">🔦</div><h1 style="margin:.2em 0">Even geduld</h1>
+<p>De dropping kan de database nu niet bereiken. De pagina probeert het elke 30 seconden opnieuw.</p>
+<p style="color:#8d97c4;font-size:.9em">Blijft dit zo? Kijk in het Render-dashboard of de database nog bestaat.</p></div></body></html>`;
+app.use((req, res, next) => {
+  if (db) return next();
+  if (req.path.startsWith('/api/')) return res.status(503).json({ error: 'De database is even niet bereikbaar. Probeer het zo opnieuw.' });
+  if (req.path === '/' || !path.extname(req.path)) return res.status(503).type('html').send(DOWN_PAGE);
+  next();
+});
+
 const smallJson = express.json({ limit: '200kb' });
-app.use((req, res, next) => (req.path === '/api/photo' ? next() : smallJson(req, res, next)));
+const BIG_BODY = ['/api/photo', '/api/admin/import'];
+app.use((req, res, next) => (BIG_BODY.includes(req.path) ? next() : smallJson(req, res, next)));
 // Altijd de nieuwste versie laten ophalen, ook op telefoons die agressief cachen.
 app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'], setHeaders: res => res.setHeader('Cache-Control', 'no-cache') }));
 app.use('/vendor/leaflet', express.static(path.join(__dirname, 'node_modules/leaflet/dist'), { maxAge: '7d' }));
@@ -137,8 +152,17 @@ app.post('/api/login', (req, res) => {
   res.json({ token: newToken({ type: 'team', teamId: team.id, droppingId: req.d.id }), team: { id: team.id, name: team.name }, dropping: { id: req.d.id, name: req.d.settings.title } });
 });
 
+// Maximaal 8 foute pogingen per 5 minuten per adres, zodat het wachtwoord niet te raden valt
+const loginTries = new Map();
 app.post('/api/admin/login', (req, res) => {
-  if (String(req.body.pin || '').trim().toLowerCase() !== ADMIN_PIN.toLowerCase()) return res.status(401).json({ error: 'Pincode klopt niet.' });
+  const ip = req.ip, now = Date.now();
+  const t = loginTries.get(ip) && loginTries.get(ip).until > now ? loginTries.get(ip) : { count: 0, until: now + 5 * 60000 };
+  if (t.count >= 8) return res.status(429).json({ error: 'Te vaak geprobeerd. Wacht een paar minuten.' });
+  if (String(req.body.pin || '').trim().toLowerCase() !== ADMIN_PIN.toLowerCase()) {
+    t.count++; loginTries.set(ip, t);
+    return res.status(401).json({ error: 'Wachtwoord klopt niet.' });
+  }
+  loginTries.delete(ip);
   res.json({ token: newToken({ type: 'admin' }) });
 });
 
@@ -546,6 +570,34 @@ app.post('/api/admin/reset', adminAuth, (req, res) => {
   res.json({ ok: true });
 });
 
+// ---- back-up: route, punten, zones, teams en schatten als bestand ----
+
+app.get('/api/admin/export', adminAuth, (req, res) => {
+  const d = req.d;
+  const dropping = JSON.parse(JSON.stringify({ settings: d.settings, points: d.points, zones: d.zones, paths: d.paths, teams: d.teams, treasures: d.treasures }));
+  for (const t of dropping.treasures) t.claims = {};
+  const name = (d.settings.title || 'dropping').replace(/[^a-z0-9]+/gi, '-').toLowerCase();
+  res.attachment(`${name}-${new Date().toISOString().slice(0, 10)}.json`);
+  res.json({ app: 'dropping', version: 1, exportedAt: new Date().toISOString(), dropping });
+});
+
+app.post('/api/admin/import', express.json({ limit: '5mb' }), adminAuth, (req, res) => {
+  const src = req.body && req.body.dropping;
+  const arr = k => Array.isArray(src && src[k]);
+  if (!src || !src.settings || !['points', 'zones', 'paths', 'teams', 'treasures'].every(arr)) {
+    return res.status(400).json({ error: 'Dit is geen back-up van de dropping.' });
+  }
+  const d = game.migrate({ ...JSON.parse(JSON.stringify(src)), id: game.id('d'), active: false, progress: {}, photos: [], events: [] });
+  delete d.sessions;
+  d.settings.title = clean(d.settings.title || 'Dropping', 60) + ' (teruggezet)';
+  d.settings.started = false;
+  for (const t of d.teams) t.id = game.id('t');
+  for (const t of d.treasures) t.claims = {};
+  db.droppings.push(d);
+  broadcastAll();
+  res.json({ id: d.id, points: d.points.length, teams: d.teams.length });
+});
+
 // ---- droppings beheren ----
 
 const TEAM_COLORS = ['#ff7a3d', '#4dd2ff', '#3ee08f', '#b06bff', '#ffc44d', '#ff5470'];
@@ -608,6 +660,7 @@ app.delete('/api/admin/dropping/:id', adminAuth, (req, res) => {
 // ---- live verbindingen ----
 
 io.on('connection', socket => {
+  if (!db) return socket.disconnect(true);
   const auth = socket.handshake.auth || {};
   const s = auth.token && db.sessions[auth.token];
   let d = findDropping(auth.dropping) || firstActive();
@@ -628,7 +681,7 @@ io.on('connection', socket => {
 });
 
 // Ververs elke 30 s zodat aflopende mist en tijden bijgewerkt worden.
-setInterval(() => db.droppings.forEach(broadcast), 30000);
+setInterval(() => db && db.droppings.forEach(broadcast), 30000);
 
 // Oude opslag (één spel) omzetten naar een lijst droppings.
 function migrateDb(raw) {
@@ -652,11 +705,19 @@ function migrateDb(raw) {
   return { droppings: [d], sessions };
 }
 
-(async () => {
-  db = migrateDb(await store.init());
-  store.save(db);
-  server.listen(PORT, () => console.log(`Dropping draait op poort ${PORT} (${store.usesDatabase() ? 'Postgres' : 'bestand'})`));
-})();
+// Opstarten: lukt de database niet, dan blijft de site draaien met een melding en probeert hij het opnieuw.
+async function boot() {
+  try {
+    db = migrateDb(await store.init());
+    store.save(db);
+    console.log(`Opslag geladen (${store.usesDatabase() ? 'Postgres' : 'bestand'})`);
+  } catch (e) {
+    console.error('Database niet bereikbaar, opnieuw over 30 seconden:', e.message);
+    setTimeout(boot, 30000);
+  }
+}
+server.listen(PORT, () => console.log(`Dropping draait op poort ${PORT}`));
+boot();
 
 for (const sig of ['SIGTERM', 'SIGINT']) {
   process.on(sig, async () => { await store.flush(); process.exit(0); });

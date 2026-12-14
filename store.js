@@ -13,10 +13,19 @@ async function init() {
       connectionString: process.env.DATABASE_URL,
       ssl: process.env.DATABASE_URL.includes('localhost') ? false : { rejectUnauthorized: false },
     });
-    await pool.query('CREATE TABLE IF NOT EXISTS dropping_state (id TEXT PRIMARY KEY, data JSONB NOT NULL, updated TIMESTAMPTZ DEFAULT now())');
-    await pool.query('CREATE TABLE IF NOT EXISTS dropping_photos (id TEXT PRIMARY KEY, data BYTEA NOT NULL, created TIMESTAMPTZ DEFAULT now())');
-    const r = await pool.query("SELECT data FROM dropping_state WHERE id = 'game'");
-    return r.rows[0] ? r.rows[0].data : null;
+    // Een wegvallende verbinding mag de server niet laten crashen
+    pool.on('error', e => console.error('Databaseverbinding verbroken:', e.message));
+    try {
+      await pool.query('CREATE TABLE IF NOT EXISTS dropping_state (id TEXT PRIMARY KEY, data JSONB NOT NULL, updated TIMESTAMPTZ DEFAULT now())');
+      await pool.query('CREATE TABLE IF NOT EXISTS dropping_photos (id TEXT PRIMARY KEY, data BYTEA NOT NULL, created TIMESTAMPTZ DEFAULT now())');
+      const r = await pool.query("SELECT data FROM dropping_state WHERE id = 'game'");
+      return r.rows[0] ? r.rows[0].data : null;
+    } catch (e) {
+      const p = pool;
+      pool = null;
+      p.end().catch(() => {});
+      throw e;
+    }
   }
   try {
     return JSON.parse(fs.readFileSync(FILE, 'utf8'));

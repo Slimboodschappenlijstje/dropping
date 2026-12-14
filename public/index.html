@@ -27,6 +27,8 @@
       <label for="pin">Pincode of wachtwoord</label>
       <input id="pin" class="pin" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="40" placeholder="••••">
     </div>
+    <div class="card" id="iosTip" style="display:none;padding:12px;background:rgba(255,196,77,.12);font-size:.9em">
+      📍 <b>Tip:</b> op de iPhone werkt de GPS het best in <b>Safari</b>. Open deze site in Safari, of zet bij Instellingen › Privacy › Locatievoorzieningen deze browser op "Bij gebruik van app".</div>
     <button class="btn block" id="go" disabled>🔓 Inloggen en starten</button>
   </div>
   <div class="row" style="justify-content:center;gap:18px;margin-top:16px">
@@ -42,6 +44,8 @@
   if (App.store.get('teamToken')) {
     try { await App.api('/api/me'); location.href = '/spel'; return; } catch { App.store.set('teamToken', null); }
   }
+  // Andere browsers dan Safari op de iPhone geven vaak geen locatie door
+  if (/iPhone|iPad/.test(navigator.userAgent) && /CriOS|FxiOS|EdgiOS|OPiOS/.test(navigator.userAgent)) document.getElementById('iosTip').style.display = '';
   let chosen = null, drop = null;
   const teamsEl = document.getElementById('teams');
   const dropsEl = document.getElementById('droppings');

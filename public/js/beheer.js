@@ -723,12 +723,17 @@
           ${d.id === state.dropping.id ? '' : `<button class="btn small" data-open="${esc(d.id)}">✏️ Bewerken</button>`}
           <button class="btn ghost small" data-rename="${esc(d.id)}">Naam</button>
           <button class="btn ghost small" data-copy="${esc(d.id)}">Kopie</button>
+          <button class="btn ghost small" data-export="${esc(d.id)}">⬇️ Back-up</button>
           <button class="btn ghost small danger" data-del="${esc(d.id)}">🗑️ Verwijderen</button>
         </div></div>`).join('')}
       <hr style="border:0;border-top:1px solid var(--line);width:100%">
       <div><label>Nieuwe dropping</label><input id="d_name" placeholder="Bijv. Kinderroute of Rondje Lunteren"></div>
       <button class="btn" id="d_new">＋ Lege dropping maken</button>
       <p class="muted" style="font-size:.8em;margin:0">Een lege dropping krijgt de verboden zones en Team 1 (pincode 1111). Met Kopie neem je de route, zones, teams en schatten over, zonder scores.</p>
+      <hr style="border:0;border-top:1px solid var(--line);width:100%">
+      <div><label>Back-up terugzetten</label>
+        <label class="btn ghost block" style="cursor:pointer;color:var(--text)">⬆️ Back-upbestand kiezen…<input type="file" id="d_import" accept=".json,application/json" style="display:none"></label></div>
+      <p class="muted" style="font-size:.8em;margin:0">Met ⬇️ Back-up sla je de route, punten, zones, teams en schatten van een dropping op als bestand (zonder scores en foto's). Bewaar het goed: verloopt of verdwijnt de database, dan zet je hier alles terug als nieuwe dropping.</p>
     </div>`;
     const byId = id => state.droppings.find(d => d.id === id);
     el.querySelectorAll('[data-active]').forEach(c => { c.onchange = () => api('/api/admin/dropping/' + c.dataset.active, { active: c.checked }).catch(e => App.toast(e.message, 'bad')); });
@@ -756,6 +761,30 @@
         if (d.id === state.dropping.id) switchDropping(state.droppings.find(x => x.id !== d.id).id);
       };
     });
+    el.querySelectorAll('[data-export]').forEach(btn => {
+      btn.onclick = async () => {
+        try {
+          const res = await fetch('/api/admin/export', { headers: { Authorization: 'Bearer ' + App.store.get('adminToken'), 'x-dropping': btn.dataset.export } });
+          if (!res.ok) throw new Error('Back-up maken mislukt');
+          const name = (res.headers.get('Content-Disposition') || '').match(/filename="?([^"]+)"?/);
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(await res.blob());
+          a.download = name ? name[1] : 'dropping-backup.json';
+          document.body.appendChild(a); a.click(); a.remove();
+          App.toast('⬇️ Back-up gedownload', 'good');
+        } catch (e) { App.toast(e.message, 'bad'); }
+      };
+    });
+    $('d_import').onchange = async e => {
+      const file = e.target.files[0];
+      if (!file) return;
+      try {
+        const data = JSON.parse(await file.text());
+        const r = await api('/api/admin/import', data);
+        App.toast(`⬆️ Teruggezet: ${r.points} punten en ${r.teams} teams, als nieuwe dropping (nog niet actief)`, 'good');
+      } catch (err) { App.toast(err instanceof SyntaxError ? 'Dit bestand is geen back-up.' : err.message, 'bad'); }
+      e.target.value = '';
+    };
     $('d_new').onclick = async () => {
       const { id } = await api('/api/admin/dropping', { name: $('d_name').value || 'Nieuwe dropping' });
       switchDropping(id);
@@ -795,7 +824,7 @@
     $('s_reset').onclick = resetAll;
   }
 
-  $('tab').addEventListener('input', e => { if (!e.target.dataset.active) dirty = true; });
+  $('tab').addEventListener('input', e => { if (!e.target.dataset.active && e.target.type !== 'file') dirty = true; });
   $('tab').addEventListener('click', e => { if (e.target.closest('button')) dirty = false; }, true);
 
   start();

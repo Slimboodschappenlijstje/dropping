@@ -84,6 +84,12 @@
     watchId = navigator.geolocation.watchPosition(onGps, onGpsError, { enableHighAccuracy: true, maximumAge: 5000, timeout: 30000 });
   }
   startGps();
+  // Na 20 seconden nog geen positie in Chrome/Firefox op de iPhone? Dan de tip om Safari te gebruiken.
+  setTimeout(() => {
+    if (!me && /iPhone|iPad/.test(navigator.userAgent) && /CriOS|FxiOS|EdgiOS|OPiOS/.test(navigator.userAgent)) {
+      gpsText('📡 Geen GPS. Op de iPhone werkt het best in Safari: open de site daar en log opnieuw in.', true);
+    }
+  }, 20000);
   // Ook stilstaand blijft het team zichtbaar in het beheer
   setInterval(() => { if (me && Date.now() - lastSentPos > 10000) sendPos(); }, 5000);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') startGps(); });
@@ -154,7 +160,7 @@
     const t = !view.settings.showMap && nearTreasure();
     const pts = [...(view.point.leg || []), [view.point.lat, view.point.lng], ...(me ? [[me.lat, me.lng]] : []), ...(t ? [[t.lat, t.lng]] : [])];
     const nomap = !view.settings.showMap;
-    const top = nomap ? Math.max(...[...$('compassOnly').children].map(c => c.getBoundingClientRect().bottom)) + 10 : 60;
+    const top = nomap ? Math.max(...[...$('compassOnly').children].map(c => c.getBoundingClientRect().bottom)) + 40 : 60; // ruimte voor het label boven de vlag
     const bottom = nomap ? innerHeight - $('sheet').getBoundingClientRect().top + 10 : 60;
     try { map.fitBounds(L.latLngBounds(pts), { paddingTopLeft: [30, Math.max(60, top)], paddingBottomRight: [30, Math.max(60, bottom)], maxZoom: 17, animate: false }); }
     catch (e) { reportError('kaart passen: ' + e.message); }
