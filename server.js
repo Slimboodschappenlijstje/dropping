@@ -1011,7 +1011,15 @@ async function autoWildeVaart(tries = 0) {
     if (!org) return console.log('Auto-tocht: geen onderdeel De Wilde Vaart');
     const near = p => p && p.lat > 51.95 && p.lat < 52.2 && p.lng > 4.1 && p.lng < 4.45;
     const list = db.droppings.filter(d => d.org === org.id && d.points.length >= 2 && near(d.points[0]));
-    if (!list.length) { return console.log('Auto-tocht: geen dropping van De Wilde Vaart met start bij Den Haag/Scheveningen'); }
+    if (!list.length) {
+      db.autoDone[triesKey]--; store.save(db);
+      console.log('Auto-tocht: geen dropping van De Wilde Vaart met start bij Den Haag/Scheveningen. Droppings:');
+      for (const x of db.droppings) {
+        const a = x.points[0], z = x.points[x.points.length - 1];
+        console.log(`  - "${x.settings.title}" (${orgName(x.org)}${x.active ? ', actief' : ''}): ${x.points.length} punten, ${x.paths.length} routes, ${x.zones.length} zones, start ${a ? a.lat.toFixed(5) + ',' + a.lng.toFixed(5) + ' ' + a.name : '-'}, eind ${z ? z.lat.toFixed(5) + ',' + z.lng.toFixed(5) + ' ' + z.name : '-'}`);
+      }
+      return;
+    }
     // De meest recent gebruikte (anders de eerste) dropping met een start daar
     const d = list.find(x => x.active) || list[list.length - 1];
     const start = { lat: d.points[0].lat, lng: d.points[0].lng };
