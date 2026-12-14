@@ -280,7 +280,6 @@
     el.innerHTML = `
       <button class="btn block" id="addPoint">➕ Punt op de kaart zetten</button>
       ${legWarnings()}
-      <p class="muted" style="font-size:.85em">De volgorde hieronder is de route. ${state.settings.lastIsFinish ? 'Het laatste punt is de finish.' : ''} Sleep een pin op de kaart om hem te verplaatsen.</p>
       <div id="plist">${state.points.map((x, i) => `
         <div class="list-item" data-id="${x.id}">
           <div class="num">${i + 1}</div>
@@ -467,7 +466,6 @@
         </div>
         <div><label>Thema ${info('Waterscouting voegt vragen toe over varen, knopen en zeemanskennis. Scouting voegt spoortekens, knopen en kampvaardigheden toe. Algemeen laat alle themavragen weg.')}</label><select id="aTheme">${THEMES.map(([v, t]) => `<option value="${v}" ${v === a.theme ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
         <div><label>Groepsnaam ${info('Deze naam wordt in sommige opdrachten gebruikt, bijvoorbeeld bij een yell of als tekst in het zand. Leeg laten gebruikt de naam van het onderdeel.')}</label><input id="aName" maxlength="40" value="${App.esc(a.name || '')}" placeholder="Bijvoorbeeld De Wilde Vaart"></div>
-        <p class="muted" style="font-size:.8em;margin:0">Wordt bewaard voor deze dropping en geldt ook voor de knop 💡 bij een punt. Bestaande opdrachten veranderen niet.</p>
       </div></details>`;
   }
   function bindAudience() {
@@ -487,7 +485,6 @@
     const hasFinish = gen.end && gen.start && App.distance(gen.start, gen.end) > 300;
     return `<div class="section stack">
       <h3>🧭 Hele tocht maken</h3>
-      <div class="muted" style="font-size:.85em">Stelt vanaf de start een complete tocht samen over bestaande paden, langs bezienswaardigheden in de omgeving en buiten de verboden gebieden. Bij elk punt staat een opdracht klaar die past bij de plek en bij de doelgroep hieronder.</div>
       ${audienceBlock()}
       <div class="grid2">
         <div><label>Duur</label><select id="tMin">${[60, 90, 120, 150, 180, 210, 240].map(m => `<option value="${m}" ${m === gen.minutes ? 'selected' : ''}>${m >= 60 ? (m / 60).toString().replace('.', ',') + ' uur' : m + ' min'}</option>`).join('')}</select></div>
@@ -585,13 +582,12 @@
     const hide = inSteps ? ' style="display:none"' : '';
     return `<div class="section stack">
       <h3>🪄 Route automatisch maken</h3>
-      <div class="muted" style="font-size:.85em">Berekent een route van start naar finish over bestaande wegen en paden uit OpenStreetMap, buiten de verboden gebieden. Onderweg komen de punten bij bezienswaardigheden zoals uitkijkpunten, monumenten en kunstwerken.</div>
       <div class="row"${hide}><div class="grow" style="font-size:.9em">🟠 Start (dropplek): <span class="muted">${p(gen.start)}</span></div><button class="btn ghost small" id="pickStart">Kies op kaart</button></div>
       <div class="row"${hide}><div class="grow" style="font-size:.9em">🏁 Finish: <span class="muted">${p(gen.end)}</span></div><button class="btn ghost small" id="pickEnd">Kies op kaart</button></div>
       ${gen.editPath ? '' : `<button class="btn" id="genPreview" ${gen.start && gen.end && !gen.busy ? '' : 'disabled'}>${gen.busy ? '⏳ Paden ophalen… (kan 30 sec duren)' : gen.options ? '🔄 Opnieuw berekenen' : '🔍 Bereken routes'}</button>`}
       ${opts ? `<div>${gen.editPath ? `<div class="list-item sel"><b class="grow">✏️ Route aanpassen</b><span>${App.fmtDist(gen.options[0].length)}</span></div>` : opts}</div>
-        <p class="hint">${gen.busy ? '⏳ Route wordt opnieuw berekend…' : 'Sleep een <b>wit bolletje</b> op de lijn naar een andere weg: de route loopt daar dan langs. Tik op een <b>blauw bolletje</b> om het weg te halen of om het stuk ernaartoe vrij te tekenen (oranje = recht, van de weg af). Start en finish kun je ook verslepen.'}</p>
-        <label style="display:flex;gap:8px;align-items:center;color:var(--text);font-size:.85em"><input type="checkbox" id="genFree" ${gen.free ? '' : 'checked'}> Route over echte paden laten lopen ${gen.free ? '<span class="muted">(uit: rechte lijnen tussen de bolletjes)</span>' : ''}</label>
+        ${gen.busy ? '<p class="hint">⏳ Route wordt opnieuw berekend…</p>' : `<div class="muted" style="font-size:.85em">Route aanpassen op de kaart ${info('Sleep een wit bolletje op de lijn naar een andere weg: de route loopt daar dan over de paden langs. Tik op een blauw bolletje om het weg te halen of om het stuk ernaartoe als rechte lijn te tekenen (oranje = recht, van de weg af, bijvoorbeeld over het strand). Start en finish kun je ook verslepen.')}</div>`}
+        <label style="display:flex;gap:8px;align-items:center;color:var(--text);font-size:.85em"><input type="checkbox" id="genFree" ${gen.free ? '' : 'checked'}> Route over echte paden laten lopen</label>
         ${gen.free ? '' : `<label style="display:flex;gap:8px;align-items:center;color:var(--text);font-size:.85em"><input type="checkbox" id="genDrawFree" ${gen.drawFree ? 'checked' : ''}> 📏 Vrij tekenen: gesleepte bolletjes maken een recht stuk, van de weg af (strand, veld)</label>`}
         ${gen.editPath ? '' : `<div class="grid2"><div><label>Punten onderweg</label><input id="genCount" type="number" min="0" max="20" value="${gen.count}"></div>
         <label style="display:flex;gap:8px;align-items:center;color:var(--text);font-size:.85em"><input type="checkbox" id="genReplace" ${gen.replace ? 'checked' : ''}> Alle punten vervangen (ook start en finish)</label></div>
@@ -687,7 +683,7 @@
     const el = $('tab');
     if (!gen.start && state.points.length) gen.start = { lat: state.points[0].lat, lng: state.points[0].lng };
     if (!gen.end && state.points.length > 1) { const l = state.points[state.points.length - 1]; gen.end = { lat: l.lat, lng: l.lng }; }
-    el.innerHTML = genCard() + `<p class="muted" style="font-size:.85em">Leg vast welke wegen de teams lopen. Verstopte schatten worden langs deze routes geplaatst. Een route die door een verboden gebied loopt, wordt rood weergegeven.</p>
+    el.innerHTML = genCard() + `
       ${state.paths.map(r => `<div class="list-item" data-path="${r.id}"><div class="grow"><b>${esc(r.name)}</b>
         <div class="muted" style="font-size:.8em">${r.line.length} punten · ${App.fmtDist(lineLength(r.line))}${lineCrossesZone(r.line) ? ' · <span style="color:var(--bad)">⚠️ door verboden gebied</span>' : ' · ✅ buiten het bos'}</div></div>
         <button class="btn danger small">Verwijderen</button></div>`).join('')}
@@ -726,8 +722,7 @@
 
   // Verborgen schatten
   function renderTreasures(el = $('tab')) {
-    el.innerHTML = `<p class="muted" style="font-size:.85em">Schatten zijn onzichtbaar tot een team er binnen ${state.settings.treasureReveal} m langs loopt. Wie hem als eerste pakt krijgt alle punten, latere teams de helft. In een verboden gebied kun je geen schat leggen.</p>
-      <div class="card stack" style="padding:14px">
+    el.innerHTML = `<div class="card stack" style="padding:14px">
         <b>Automatisch langs de looproute</b>
         <div class="grid2"><div><label>Aantal</label><input id="scCount" type="number" value="5" min="1" max="30"></div>
         <div><label>Punten per schat</label><input id="scPts" type="number" value="50" min="0"></div></div>
@@ -806,7 +801,7 @@
   function renderPhotos() {
     const el = $('tab');
     const label = { wacht: '⏳ wacht op beoordeling', goed: '✅ goedgekeurd', afgekeurd: '❌ afgekeurd' };
-    el.innerHTML = `<p class="muted" style="font-size:.85em">Goedgekeurde foto's komen in het <a href="/album" target="_blank">album</a> en op het tv-scherm. Alle foto's blijven hier bewaard om te downloaden.</p>
+    el.innerHTML = `<a class="btn ghost block" href="/album" target="_blank" style="margin-bottom:8px">🖼️ Album openen</a>
       ${state.photos.length ? '<button class="btn ghost block" id="dlAll">⬇️ Alle foto\'s downloaden</button>' : ''}
       ${[...state.photos].sort((a, b) => (a.status === 'wacht' ? 0 : 1) - (b.status === 'wacht' ? 0 : 1)).map(p => `
         <div class="card stack" style="padding:10px;margin:10px 0">
@@ -828,7 +823,6 @@
     el.innerHTML = `
       <button class="btn ghost small" id="back">← Alle punten</button>
       <div class="stack" style="margin-top:12px">
-        <div class="muted" style="font-size:.85em">Het stuk route naar dit punt licht op de kaart <b style="color:var(--accent)">blauw</b> op.</div>
         <div><label>Naam</label><input id="f_name" value="${esc(p.name)}"></div>
         <div><label>Soort</label><select id="f_type">${Object.entries(TYPES).map(([k, v]) => `<option value="${k}" ${p.type === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
         <div><label>Aanwijzing bij onthullen (zien ze onderweg)</label><textarea id="f_intro">${esc(p.intro)}</textarea></div>
@@ -894,8 +888,7 @@
   let openTeam = null;
   function renderTeams() {
     const el = $('tab');
-    el.innerHTML = `<p class="hint">Tik op een team om naam, pincode of kleur te veranderen. Met "start bij punt" laat je teams op een ander punt beginnen, zodat ze niet achter elkaar aan lopen.</p>
-      <div class="stack" style="margin-top:12px">${state.teams.map(t => `
+    el.innerHTML = `<div class="stack" style="margin-top:12px">${state.teams.map(t => `
         <details class="section team-row" data-team="${t.id}" ${openTeam === t.id ? 'open' : ''}>
           <summary><span class="dot" style="background:${esc(t.color)}"></span><b class="grow">${esc(t.name)}</b><span class="muted" style="font-size:.85em">🔑 ${esc(t.pin)} · start ${(t.offset || 0) + 1}</span></summary>
           <div class="grid2">
@@ -927,8 +920,7 @@
 
   // Verboden zones
   function renderZones(el = $('tab')) {
-    el.innerHTML = `<p class="muted" style="font-size:.85em;margin:0">Teams krijgen een rode waarschuwing en trilling als ze in een verboden zone lopen, bijvoorbeeld het bos na zonsondergang.</p>
-      ${state.zones.map(z => `<div class="list-item" data-zone="${z.id}"><div class="grow"><b>${esc(z.name)}</b><div class="muted" style="font-size:.8em">${z.polygon.length} hoeken</div></div><button class="btn small" data-edit>✏️ Vorm</button><button class="btn danger small" data-del>✕</button></div>`).join('')}
+    el.innerHTML = `${state.zones.map(z => `<div class="list-item" data-zone="${z.id}"><div class="grow"><b>${esc(z.name)}</b><div class="muted" style="font-size:.8em">${z.polygon.length} hoeken</div></div><button class="btn small" data-edit>✏️ Vorm</button><button class="btn danger small" data-del>✕</button></div>`).join('')}
       <button class="btn block" id="addZone">✏️ Zone tekenen</button>
       <div class="row" style="margin-top:8px"><input id="areaQ" placeholder="Of zoek een gebied, bijv. Centrum, Den Haag" enterkeyhint="search"><button class="btn ghost small" id="areaGo">🔍</button></div>
       <div id="areaRes"></div>`;
@@ -1103,7 +1095,6 @@
   function bindStepHeader() {
     document.querySelectorAll('[data-step]').forEach(b => { b.onclick = () => { step = Number(b.dataset.step); selected = null; renderTab(); draw(); }; });
   }
-  const hint = html => `<p class="hint">${html}</p>`;
 
   // Stap 1: start en finish
   function stepStartFinish(el) {
@@ -1111,11 +1102,10 @@
     if (!gen.start && first) gen.start = { lat: first.lat, lng: first.lng };
     if (!gen.end && fin) gen.end = { lat: fin.lat, lng: fin.lng };
     const at = c => (c ? `<span style="color:var(--good)">✓ gekozen</span>` : '<span class="muted">nog niet gekozen</span>');
-    el.innerHTML = hint('Bepaal waar de teams worden afgezet en waar de tocht eindigt. Kies een knop en klik daarna op de kaart. Voor een rondwandeling kies je voor de finish dezelfde plek als de start.') + `
+    el.innerHTML = `
       <div class="list-item"><span class="dot" style="background:#ff7a3d"></span><div class="grow"><b>Start (dropplek)</b><div style="font-size:.85em">${at(gen.start)}</div></div><button class="btn ghost small" id="pickStart">📍 Kies op kaart</button></div>
       <div class="list-item"><span class="dot" style="background:#3ee08f"></span><div class="grow"><b>Finish</b><div style="font-size:.85em">${at(gen.end)}</div></div><button class="btn ghost small" id="pickEnd">🏁 Kies op kaart</button></div>
-      <button class="btn block" id="sfSave" ${gen.start && gen.end ? '' : 'disabled'}>✅ Start en finish vastzetten</button>
-      ${hint(first ? 'Vastzetten verplaatst het eerste punt naar de start en het laatste punt (de finish) naar de finish.' : 'Vastzetten maakt een startpunt en een finishpunt met het codewoord aan.')}`;
+      <button class="btn block" id="sfSave" ${gen.start && gen.end ? '' : 'disabled'}>✅ Start en finish vastzetten</button>`;
     $('pickStart').onclick = () => setMode('pickStart', 'Tik op de kaart waar de teams gedropt worden');
     $('pickEnd').onclick = () => setMode('pickEnd', 'Tik op de kaart waar de finish is');
     $('sfSave').onclick = async () => {
@@ -1141,8 +1131,7 @@
     if (!gen.start && state.points.length) gen.start = { lat: state.points[0].lat, lng: state.points[0].lng };
     const fp = finishPoint();
     if (!gen.end && fp) gen.end = { lat: fp.lat, lng: fp.lng };
-    el.innerHTML = hint('Leg de route vast waarover de teams lopen. Stel eerst de verboden gebieden in; alle automatisch berekende routes lopen daar omheen. Kies daarna een complete tocht van een vaste duur, een route tussen start en finish, of teken de route zelf.') +
-      `<details class="section" ${state.zones.length ? '' : 'open'}><summary>⛔ Verboden gebied <span class="muted">(${state.zones.length})</span></summary><div id="zoneBox" class="stack"></div></details>` +
+    el.innerHTML = `<details class="section" ${state.zones.length ? '' : 'open'}><summary>⛔ Verboden gebied <span class="muted">(${state.zones.length})</span></summary><div id="zoneBox" class="stack"></div></details>` +
       (gen.options ? '' : tourCard()) +
       genCard(true).replace('Route automatisch maken', 'Automatisch over paden') + `
       ${state.paths.map(r => `<div class="list-item" data-path="${r.id}"><div class="grow"><b>${esc(r.name)}</b>
@@ -1180,7 +1169,7 @@
   // Stap 3: punten op of naast de route
   function stepPoints(el) {
     const fin = finishPoint();
-    el.innerHTML = hint(`Plaats de punten langs de route en geef elk punt een opdracht. Een punt dat je vlak bij de route zet, komt automatisch op de route en op de juiste plek in de volgorde. Klik op een punt in de lijst om de opdracht te bewerken; de knop 💡 vult een passend voorbeeld in.`) + `
+    el.innerHTML = `
       <button class="btn block" id="addPoint">➕ Punt op de route zetten</button>
       ${legWarnings()}
       <div>${state.points.map((x, i) => `
@@ -1219,7 +1208,6 @@
   // Stap 5: instellingen van de dropping
   function stepSettings(el) {
     renderSettings(el);
-    el.insertAdjacentHTML('afterbegin', hint('Stel de naam, het codewoord en de spelregels in. Controleer voor de start dat de testmodus uit staat. De straal en de kompasmodus stel je per punt in bij stap 3.'));
   }
 
   // ---- markeren op de kaart wat je aan het doen bent ----
@@ -1408,7 +1396,6 @@
         <input id="o_name" placeholder="Naam, bijv. De Bevers of Scouting Lunteren">
         <input id="o_pw" placeholder="Wachtwoord voor hun beheer (min. 6 tekens)" autocomplete="off">
         <button class="btn" id="o_new">Onderdeel maken</button>
-        <p class="muted" style="font-size:.8em;margin:0">Een onderdeel logt in op deze beheerpagina met zijn eigen wachtwoord en ziet dan alleen zijn eigen droppings. Het hoofdaccount ziet alles.</p>
       </div>
       <div class="section">
         <div class="row" style="margin-bottom:8px"><h3 class="grow">📜 Wat er gebeurt</h3>
@@ -1465,12 +1452,10 @@
         <h3>＋ Nieuwe dropping</h3>
         <input id="d_name" placeholder="Naam, bijv. Kinderroute of Rondje Lunteren">
         <button class="btn" id="d_new">Lege dropping maken</button>
-        <p class="muted" style="font-size:.8em;margin:0">Krijgt de verboden zones en Team 1 (pincode 1111). Met 📄 Kopie neem je route, zones, teams en schatten over, zonder scores.</p>
       </div>
       <div class="section stack">
         <h3>⬆️ Back-up terugzetten</h3>
         <label class="btn ghost block" style="cursor:pointer;color:var(--text)">Back-upbestand kiezen…<input type="file" id="d_import" accept=".json,application/json" style="display:none"></label>
-        <p class="muted" style="font-size:.8em;margin:0">Met ⬇️ Back-up bewaar je route, punten, zones, teams en schatten als bestand (zonder scores en foto's). Verdwijnt de database, dan zet je hier alles terug als nieuwe dropping.</p>
       </div>
     </div>`;
     const byId = id => state.droppings.find(d => d.id === id);
@@ -1550,10 +1535,10 @@
       <div><label>Schatten zichtbaar vanaf (m)</label><input id="s_reveal" type="number" value="${s.treasureReveal}"></div>
       <div><label>Codewoord (bij de finish in te vullen; leeg = eerste antwoord van de finishvraag)</label><input id="s_code" value="${esc(s.codeword || '')}" placeholder="VLEERMUIS"></div>
       <a class="btn ghost" href="/tv?d=${esc(state.dropping.id)}" target="_blank">📺 Tv-scherm openen</a>
+      <div class="grid2"><a class="btn ghost" id="docOrg" href="/docs/speluitleg-organisatie.pdf" target="_blank">📄 Volledige speluitleg</a><a class="btn ghost" id="docTeams" href="/docs/speluitleg-teams.pdf" target="_blank">📄 Uitleg voor teams</a></div>
       <button class="btn" id="s_save">Opslaan</button>
       <div class="section stack" id="pwBox">
         <h3>🔑 Wachtwoorden</h3>
-        <p class="muted" style="font-size:.82em;margin:0">${state.role === 'hoofd' ? 'Je bent ingelogd met het <b>hoofdaccount</b>: hieronder wijzig je het hoofdwachtwoord. Wachtwoorden van onderdelen stel je in bij 👑 Hoofd.' : `Hieronder wijzig je het beheerwachtwoord van <b>${esc(state.org.name)}</b>.`} Het geldt voor het beheer en het tv-scherm. Teams loggen in met hun eigen wachtwoord; hoofdletters en spaties tellen daarbij niet mee.</p>
         <div class="sub-h">${state.role === 'hoofd' ? 'Hoofdaccount' : 'Beheer en tv van ' + esc(state.org.name)}</div>
         <input id="pw_cur" type="password" autocomplete="current-password" placeholder="Huidig wachtwoord">
         <div class="grid2">

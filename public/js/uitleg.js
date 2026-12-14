@@ -15,7 +15,7 @@
     // stap 1: start en finish
     '#pickStart': 'Klik daarna op de kaart op de plek waar de teams worden afgezet. Dit wordt het eerste punt van de dropping, waar de teams inchecken om te beginnen.',
     '#pickEnd': 'Klik daarna op de kaart op de plek waar de tocht eindigt. Bij de finish vullen de teams het codewoord in. Kies dezelfde plek als de start voor een rondwandeling.',
-    '#sfSave': 'Slaat de gekozen start en finish op als eerste en laatste punt van de dropping. Bestaande tussenpunten blijven staan.',
+    '#sfSave': 'Slaat de gekozen start en finish op. Zijn er nog geen punten, dan worden een startpunt en een finishpunt met het codewoord aangemaakt. Bestaan ze al, dan worden het eerste en het laatste punt naar de nieuwe plekken verplaatst. Tussenpunten blijven staan.',
 
     // stap 2: route
     '#tMin': 'Gewenste totale duur van de tocht, inclusief ongeveer 5 minuten per punt voor het uitvoeren van de opdracht. Gerekend wordt met een looptempo van 4,5 km per uur, een normaal tempo voor een groep in het donker.',
@@ -77,6 +77,8 @@
     '#s_finish': 'Aan: het laatste punt in de lijst is voor alle teams de finish, ook als teams bij verschillende punten beginnen.',
     '#s_reveal': 'Op welke afstand een verstopte schat zichtbaar wordt voor een team, in meters.',
     '#s_code': 'Het woord dat teams bij de finish moeten invullen. Ze verzamelen de letters onderweg bij de punten. Een goed codewoord levert extra punten op.',
+    '#docOrg': 'Pdf met de complete handleiding voor de leiding: accounts, het maken van een dropping in vijf stappen, testen, het volgen van het spel, de puntentelling en het oplossen van problemen.',
+    '#docTeams': 'Pdf van twee pagina\'s voor de teams: inloggen, hoe het spel werkt, de punten, het codewoord, schatten, de mist-joker en veiligheid. Print hem of stuur hem vooraf door. Er is ruimte om het noodnummer van de leiding in te vullen.',
     '#s_save': 'Slaat de instellingen van deze dropping op.',
     '#s_reset': 'Wist alle voortgang, antwoorden, foto\'s en scores van alle teams in deze dropping. Punten, routes en teams blijven bestaan. Dit kan niet ongedaan worden gemaakt.',
     '#liveReset': 'Wist alle voortgang, antwoorden, foto\'s en scores van alle teams in deze dropping. Punten, routes en teams blijven bestaan. Dit kan niet ongedaan worden gemaakt.',
@@ -119,28 +121,28 @@
 
   // ---- teksten per kopje (begin van de tekst) ----
   const BY_HEADING = {
-    'Start & finish': 'Leg vast waar de teams worden afgezet en waar de tocht eindigt. Deze twee punten worden het eerste en het laatste punt van de dropping. Routes en opdrachten komen daartussen.',
-    'Route & verboden gebied': 'Bepaal de looproute en de gebieden waar de teams niet mogen komen. Je kunt een complete tocht laten samenstellen, een route tussen start en finish laten berekenen, of de route zelf tekenen. Verboden gebieden worden bij het berekenen altijd vermeden.',
-    'Punten & opdrachten': 'Plaats de punten langs de route en geef elk punt een opdracht. Teams zien steeds alleen het volgende punt. De volgorde in de lijst is de volgorde van de tocht.',
-    'Schatten': 'Schatten zijn bonuspunten langs de route. Ze zijn onzichtbaar totdat een team dichtbij genoeg komt. Het eerste team dat een schat vindt, krijgt alle punten; latere teams krijgen de helft.',
-    'Instellingen': 'De spelregels van deze dropping, het codewoord en de wachtwoorden. Controleer hier voor de start of de testmodus uit staat.',
+    'Start & finish': 'Leg vast waar de teams worden afgezet en waar de tocht eindigt. Kies een knop en klik daarna op de kaart. Deze twee punten worden het eerste en het laatste punt van de dropping; routes en opdrachten komen daartussen. Voor een rondwandeling kies je voor de finish dezelfde plek als de start.',
+    'Route & verboden gebied': 'Bepaal de looproute en de gebieden waar de teams niet mogen komen. Je kunt een complete tocht laten samenstellen, een route tussen start en finish laten berekenen, of de route zelf tekenen. Stel eerst de verboden gebieden in: automatisch berekende routes lopen daar altijd omheen. Verstopte schatten worden langs de opgeslagen routes geplaatst, en een route die toch door een verboden gebied loopt, wordt rood weergegeven.',
+    'Punten & opdrachten': 'Plaats de punten langs de route en geef elk punt een opdracht. Teams zien steeds alleen het volgende punt. De volgorde in de lijst is de volgorde van de tocht; als dat is ingesteld, is het laatste punt de finish. Een punt dat je vlak bij de route zet, komt automatisch op de route en op de juiste plek in de volgorde. Sleep een pin op de kaart om een punt te verplaatsen, en klik op een punt in de lijst om de opdracht te bewerken. Het stuk route naar het geselecteerde punt licht blauw op.',
+    'Schatten': 'Schatten zijn bonuspunten langs de route. Ze zijn onzichtbaar totdat een team dichtbij genoeg komt. Het eerste team dat een schat vindt, krijgt alle punten; latere teams krijgen de helft. In een verboden gebied kun je geen schat leggen. Op welke afstand een schat zichtbaar wordt, stel je in bij Instellingen.',
+    'Instellingen': 'De spelregels van deze dropping, het codewoord en de wachtwoorden. Controleer hier voor de start of de testmodus uit staat. De inchecking-afstand en de kompasmodus kun je daarnaast per punt instellen bij stap 3.',
     '🧭 Hele tocht maken': 'Stelt vanaf de start een complete tocht samen van de gekozen duur, over bestaande wegen en paden, langs bezienswaardigheden en buiten de verboden gebieden. Bij elk punt wordt een opdracht ingevuld die past bij de plek en de doelgroep. Het resultaat is een basis: je kunt de route daarna verslepen en elke opdracht aanpassen.',
     'Automatisch over paden': 'Berekent een route van start naar finish over echte wegen en paden uit OpenStreetMap, buiten de verboden gebieden. Daarna pas je de route aan door de bolletjes op de lijn te verslepen.',
-    '⛔ Verboden gebied': 'Gebieden waar de teams niet mogen komen, zoals een uitgaansgebied, privéterrein of een natuurgebied dat \'s nachts gesloten is. Routes worden er automatisch omheen berekend, punten kunnen er niet in worden geplaatst en spelers zien de gebieden rood op hun kaart.',
-    '🎯 Doelgroep': 'De automatisch ingevulde opdrachten worden afgestemd op deze doelgroep: leeftijd, thema en of de tocht in het donker of overdag plaatsvindt. Bestaande opdrachten veranderen niet.',
-    '＋ Nieuw onderdeel': 'Een onderdeel is een speltak of groep met een eigen beheeraccount. Elk onderdeel maakt en beheert zijn eigen droppings en ziet die van anderen niet.',
-    '＋ Nieuwe dropping': 'Een dropping is één complete tocht met eigen punten, routes, teams en scores. Je kunt meerdere droppings naast elkaar hebben, bijvoorbeeld voor verschillende avonden.',
-    '⬆️ Back-up terugzetten': 'Zet een eerder gedownloade back-up terug als nieuwe dropping, inclusief punten, routes, teams en instellingen.',
-    '🔑 Wachtwoorden': 'Hier wijzig je het wachtwoord van dit beheeraccount en zie je de wachtwoorden van de teams. Elk wachtwoord moet uniek zijn.',
+    '⛔ Verboden gebied': 'Gebieden waar de teams niet mogen komen, zoals een uitgaansgebied, privéterrein of een natuurgebied dat \'s nachts gesloten is. Routes worden er automatisch omheen berekend, punten kunnen er niet in worden geplaatst en spelers zien de gebieden rood op hun kaart. Loopt een team er toch in, dan krijgt het een rode waarschuwing en trilt de telefoon.',
+    '🎯 Doelgroep': 'De automatisch ingevulde opdrachten worden afgestemd op deze doelgroep: leeftijd, thema en of de tocht in het donker of overdag plaatsvindt. De keuze wordt bewaard voor deze dropping en geldt ook voor de knop 💡 bij een punt. Bestaande opdrachten veranderen niet.',
+    '＋ Nieuw onderdeel': 'Een onderdeel is een speltak of groep met een eigen beheeraccount. Elk onderdeel maakt en beheert zijn eigen droppings en ziet die van anderen niet. Het onderdeel logt op deze beheerpagina in met het wachtwoord dat je hier instelt; het hoofdaccount ziet alles.',
+    '＋ Nieuwe dropping': 'Een dropping is één complete tocht met eigen punten, routes, teams en scores. Je kunt meerdere droppings naast elkaar hebben, bijvoorbeeld voor verschillende avonden. Een nieuwe dropping krijgt de verboden zones en Team 1 (wachtwoord 1111). Met 📄 Kopie bij een bestaande dropping neem je route, zones, teams en schatten over, zonder scores.',
+    '⬆️ Back-up terugzetten': 'Zet een eerder gedownloade back-up terug als nieuwe dropping, inclusief punten, routes, zones, teams, schatten en instellingen. Een back-up bevat geen scores en geen foto’s. Maak er een met ⬇️ Back-up bij een dropping, zodat je alles kunt terugzetten als de database ooit verdwijnt.',
+    '🔑 Wachtwoorden': 'Hier wijzig je het wachtwoord van het account waarmee je nu bent ingelogd: met het hoofdaccount is dat het hoofdwachtwoord, met een onderdeel het beheerwachtwoord van dat onderdeel. Het wachtwoord geldt voor het beheer en het tv-scherm. Wachtwoorden van onderdelen stel je in bij 👑 Hoofd. Daaronder zie je de wachtwoorden van de teams; bij het inloggen van teams tellen hoofdletters en spaties niet mee. Elk wachtwoord moet uniek zijn.',
     'Noodknop': 'Alleen gebruiken als het spel opnieuw moet beginnen, bijvoorbeeld na een proefronde. Alle voortgang en scores worden gewist.',
     'Automatisch langs de looproute': 'Verstopt schatten op willekeurige plekken langs de opgeslagen looproute.',
   };
 
   // ---- uitleg per tabblad ----
   const TABS = {
-    teams: ['👥 Teams', 'Hier maak je de teams aan die meedoen. Elk team heeft een eigen naam, kleur, wachtwoord en startpunt. Meerdere telefoons kunnen met hetzelfde team inloggen en spelen dan samen.'],
+    teams: ['👥 Teams', 'Hier maak je de teams aan die meedoen. Elk team heeft een eigen naam, kleur, wachtwoord en startpunt. Meerdere telefoons kunnen met hetzelfde team inloggen en spelen dan samen. Tik op een team om de gegevens te wijzigen. Met Start bij punt laat je teams op verschillende punten beginnen, zodat ze niet achter elkaar aan lopen.'],
     live: ['📡 Live', 'Volg de teams tijdens het spel: hun positie, voortgang en score. Je kunt een team een punt laten overslaan als een punt onbereikbaar blijkt, of een team opnieuw laten beginnen.'],
-    fotos: ['📸 Foto\'s', 'Ingestuurde foto-opdrachten. Keur een foto goed of af en bepaal hoeveel punten het team krijgt. Goedgekeurde foto\'s verschijnen in het album en op het tv-scherm.'],
+    fotos: ['📸 Foto\'s', 'Ingestuurde foto-opdrachten. Keur een foto goed of af en bepaal hoeveel punten het team krijgt. Goedgekeurde foto\'s verschijnen in het album en op het tv-scherm. Alle foto\'s blijven hier bewaard en kun je in één keer downloaden.'],
     droppings: ['🗂️ Droppings', 'Alle droppings van dit onderdeel. Maak een nieuwe dropping, kopieer of hernoem een bestaande, download een back-up of zet een dropping actief zodat spelers hem kunnen kiezen.'],
     hoofd: ['👑 Hoofdbeheer', 'Overzicht van alle onderdelen met hun droppings, teams en recente activiteit. Hier maak je onderdelen aan, stel je hun wachtwoorden in en open je hun beheer.'],
   };
