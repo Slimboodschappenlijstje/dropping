@@ -666,7 +666,10 @@ app.post('/api/admin/routegen/tour', express.json({ limit: '25mb' }), adminAuth,
   const minutes = Math.min(Math.max(num(req.body.minutes, 120), 30), 300);
   try {
     const out = await routegen.tour(req.d, start, end, minutes, req.body.osm);
-    if (out.error) return res.status(400).json(out);
+    if (out.error) {
+      console.log(`Tocht lukt niet voor "${req.d.settings.title}": ${out.error} (start ${start.lat.toFixed(4)},${start.lng.toFixed(4)}, finish ${end ? end.lat.toFixed(4) + ',' + end.lng.toFixed(4) : 'rondje'}, zones: ${req.d.zones.map(z => z.name).join('; ') || 'geen'})`);
+      return res.status(400).json(out);
+    }
     res.json(out);
   } catch (e) {
     if (e.user) return res.status(400).json({ error: e.user });
@@ -998,7 +1001,7 @@ async function boot() {
 // Eenmalig: voor De Wilde Vaart een tocht van 2 uur programmeren tussen hun eigen start en finish
 // (Scheveningen), met Den Haag centrum (uitgaansgebied) als verboden gebied. De oude punten en
 // routes worden bewaard in d.backup, zodat het terug te zetten is.
-const AUTO_TOUR = 'wildevaart-tocht-1';
+const AUTO_TOUR = 'wildevaart-tocht-2';
 async function autoWildeVaart(tries = 0) {
   try {
     db.autoDone = db.autoDone || {};
@@ -1025,7 +1028,7 @@ async function autoWildeVaart(tries = 0) {
     const start = { lat: d.points[0].lat, lng: d.points[0].lng };
     const lastP = d.points[d.points.length - 1];
     const end = d.settings.lastIsFinish ? { lat: lastP.lat, lng: lastP.lng } : null;
-    console.log(`Auto-tocht voor "${d.settings.title}" vanaf ${start.lat.toFixed(4)},${start.lng.toFixed(4)}`);
+    console.log(`Auto-tocht voor "${d.settings.title}" vanaf ${start.lat.toFixed(4)},${start.lng.toFixed(4)} naar ${end ? end.lat.toFixed(4) + ',' + end.lng.toFixed(4) : 'start (rondje)'}, ${d.points.length} punten, zones: ${d.zones.map(z => z.name + ' (' + z.polygon.length + ')').join('; ') || 'geen'}`);
     // Verboden gebied: Den Haag centrum met het uitgaansgebied
     if (!d.zones.some(z => /centrum/i.test(z.name))) {
       const area = (await searchArea('Centrum, Den Haag')).find(a => /Centrum/.test(a.name));

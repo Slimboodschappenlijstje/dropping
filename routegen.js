@@ -89,7 +89,9 @@ out center qt;`;
 async function fetchOverpass(b) {
   const q = overpassQuery(b);
   const errs = [];
-  for (const url of OVERPASS) {
+  // Twee rondes langs alle servers: bij drukte lukt het vaak na een paar seconden wel
+  for (let round = 0; round < 2; round++) for (const url of OVERPASS) {
+    if (round === 1 && url === OVERPASS[0]) await new Promise(r => setTimeout(r, 6000));
     try {
       const r = await fetch(url, {
         method: 'POST',
@@ -154,13 +156,31 @@ function buildGraph(state, osm) {
       b.edges.push([el.nodes[i - 1], len * factor, len]);
     }
   }
-  return { nodes, pois };
+  return { nodes, pois, main: mainComponent(nodes) };
+}
+
+// Het grootste samenhangende stuk van het padennetwerk. Losse eilandjes (een paadje dat
+// alleen via het verboden gebied bereikbaar is) worden zo niet als start of tussenpunt gekozen.
+function mainComponent(nodes) {
+  const comp = new Map(); let best = null, bestSize = 0, c = 0;
+  for (const [id, n] of nodes) {
+    if (comp.has(id) || !n.edges.length) continue;
+    c++; let size = 0; const stack = [id]; comp.set(id, c);
+    while (stack.length) {
+      const x = stack.pop(); size++;
+      for (const [to] of nodes.get(x).edges) if (!comp.has(to)) { comp.set(to, c); stack.push(to); }
+    }
+    if (size > bestSize) { bestSize = size; best = c; }
+  }
+  const out = new Set();
+  for (const [id, k] of comp) if (k === best) out.add(id);
+  return out;
 }
 
 function nearestNode(graph, p) {
   let best = null, bd = Infinity;
   for (const [id, n] of graph.nodes) {
-    if (!n.edges.length) continue;
+    if (!n.edges.length || (graph.main && !graph.main.has(id))) continue;
     const d = distance(p, n);
     if (d < bd) { bd = d; best = id; }
   }
@@ -281,7 +301,7 @@ function routeVia(graph, start, end, via, penalize) {
     if (b.free) { push([b.lat, b.lng]); continue; }
     const na = node(a), nb = node(b);
     if (na.id == null || nb.id == null) return { error: 'Geen paden gevonden in dit gebied.' };
-    if (nb.dist > 300) return { error: 'Daar ligt geen pad in de buurt. Sleep het punt naar een weg of pad, of zet dat stuk op "vrij tekenen".' };
+    if (nb.dist > (i === stops.length - 1 ? 800 : 300)) return { error: 'Daar ligt geen pad in de buurt. Sleep het punt naar een weg of pad, of zet dat stuk op "vrij tekenen".' };
     const ids = na.id === nb.id ? [na.id] : shortest(graph, na.id, nb.id, penalty);
     if (!ids) return { error: 'Langs dat punt is geen route buiten het verboden gebied.' };
     if (penalty) for (let k = 1; k < ids.length; k++) { penalty.set(ids[k - 1] + '|' + ids[k], 5); penalty.set(ids[k] + '|' + ids[k - 1], 5); }
@@ -372,7 +392,14 @@ async function tour(state, start, end, minutes, osm) {
   const { graph, bbox } = await graphAround(state, mid, reach + 600, osm);
   if (!graph.nodes.size) return { error: 'Geen paden gevonden rond de start.' };
   const s = nearestNode(graph, start);
+  if (inZone(state, start.lat, start.lng)) return { error: 'De start ligt in een verboden gebied. Verplaats de start of het verboden gebied.' };
+  if (!loop && inZone(state, end.lat, end.lng)) return { error: 'De finish ligt in een verboden gebied. Verplaats de finish of het verboden gebied.' };
   if (s.dist > 800) return { error: 'De start ligt te ver van een pad (meer dan 800 m).' };
+  if (!loop) {
+    const f = nearestNode(graph, end);
+    if (f.dist > 800) return { error: 'De finish ligt te ver van een pad (meer dan 800 m).' };
+    if (!shortest(graph, s.id, f.id)) return { error: 'De finish is niet te bereiken zonder door een verboden gebied te lopen. Verplaats de finish of maak het verboden gebied kleiner.' };
+  }
   const kLng = 1 / Math.cos(start.lat * Math.PI / 180);
   const offset = (p, meters, ang) => ({ lat: p.lat + Math.cos(ang) * meters / 111000, lng: p.lng + Math.sin(ang) * meters / 111000 * kLng });
   // Tussenpunt naar een leuke plek in de buurt trekken als die er is
@@ -396,8 +423,14 @@ async function tour(state, start, end, minutes, osm) {
       const side = ang > Math.PI ? -1 : 1;
       via = [1 / 3, 2 / 3].map(f => offset(offset(start, D * f, dirAng), h, dirAng + side * Math.PI / 2));
     }
-    via = via.map(nice).filter(inBox);
-    const line = routeVia(graph, start, finish, via, true);
+    // Tussenpunten in zee of in een verboden gebied naar het dichtstbijzijnde pad trekken
+    via = via.map(nice).filter(inBox).map(p => {
+      const n = nearestNode(graph, p);
+      return n.id != null && n.dist < 2500 ? (n.dist > 40 ? { lat: graph.nodes.get(n.id).lat, lng: graph.nodes.get(n.id).lng } : p) : null;
+    }).filter(Boolean);
+    let line = routeVia(graph, start, finish, via, true);
+    // Lukt het niet, dan steeds een tussenpunt minder
+    while ((line.error || line.length < 3) && via.length) { via = via.slice(0, -1); line = routeVia(graph, start, finish, via, true); }
     if (line.error || line.length < 3) return null;
     const len = lengthOf(line);
     // Dubbel gelopen stukken tellen
@@ -412,10 +445,10 @@ async function tour(state, start, end, minutes, osm) {
     return { line, len, via, score };
   };
   let best = null;
-  const dirs = loop ? 8 : 2;
+  const dirs = loop ? 8 : 4;
   for (let d = 0; d < dirs; d++) {
-    const ang = loop ? d * Math.PI * 2 / dirs : d * Math.PI + 0.5;
-    let scale = 1;
+    const ang = loop ? d * Math.PI * 2 / dirs : (d % 2) * Math.PI + 0.5 + (d >> 1) * 0.3;
+    let scale = loop ? 1 : 1 + (d >> 1) * 0.3;
     for (let it = 0; it < 3; it++) {
       const c = candidate(scale, ang);
       if (!c) break;
